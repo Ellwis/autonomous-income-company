@@ -107,7 +107,7 @@ public class OpportunityController {
         input.put("skills", java.util.List.of());
         UUID taskId = tasks.createMissionAndTask("Analyze: " + opportunity.get("title"),
             "ANALYZE_OPPORTUNITY", "PROJECT_ANALYST", input,
-            key == null || key.isBlank() ? "analyze:" + id + ":" + UUID.randomUUID() : key);
+            key);
         audit.record(auth.getName(), "OPPORTUNITY_ANALYSIS_QUEUED", "OPPORTUNITY", id, Map.of("taskId", taskId.toString()));
         return Map.of("opportunityId", id, "taskId", taskId, "status", "QUEUED");
     }
@@ -132,7 +132,7 @@ public class OpportunityController {
         input.put("operation", "proposal");
         UUID taskId = tasks.createMissionAndTask("Draft proposal: " + opportunity.get("title"),
             "DRAFT_PROPOSAL", "PROPOSAL_WRITER", input,
-            key == null || key.isBlank() ? "proposal:" + id + ":" + UUID.randomUUID() : key);
+            key);
         audit.record(auth.getName(), "PROPOSAL_DRAFT_QUEUED", "OPPORTUNITY", id, Map.of("taskId", taskId.toString()));
         return Map.of("opportunityId", id, "taskId", taskId, "status", "QUEUED");
     }

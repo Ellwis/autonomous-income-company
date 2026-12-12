@@ -1,10 +1,16 @@
 openapi: 3.1.0
 info:
   title: AIC Core API
-  version: 0.1.0
-  description: Initial foundation API. Authentication and business endpoints arrive in later phases.
+  version: 0.2.0
+  description: Authenticated AIC Core API, including scheduled opportunity discovery.
 servers:
   - url: http://localhost:8080
+components:
+  securitySchemes:
+    ownerSession:
+      type: apiKey
+      in: cookie
+      name: AIC_SESSION
 paths:
   /actuator/health:
     get:
@@ -32,3 +38,312 @@ paths:
                   demoMode: { type: boolean }
                   executionEnabled: { type: boolean }
                   timestamp: { type: string, format: date-time }
+  /api/v1/scout/status:
+    get:
+      operationId: getOpportunityScoutStatus
+      summary: Get automatic opportunity discovery status
+      security:
+        - ownerSession: []
+      responses:
+        "200":
+          description: Scout configuration, latest run and number of discovered opportunities
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  intervalMs: { type: integer }
+                  nextRunIntervalHours: { type: number }
+                  countryCode: { type: string, example: IR }
+                  profileSkills:
+                    type: array
+                    items: { type: string }
+                  sources:
+                    type: object
+                    additionalProperties: { type: string }
+                  latestRun:
+                    type: [object, "null"]
+                    additionalProperties: true
+                  totalDiscovered: { type: integer }
+                  executionEnabled: { type: boolean, const: false }
+        "401":
+          description: Owner authentication required
+  /api/v1/scout/runs:
+    get:
+      operationId: listOpportunityScoutRuns
+      summary: List recent automated discovery runs
+      security:
+        - ownerSession: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 10
+      responses:
+        "200":
+          description: Recent Scout run history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+        "401":
+          description: Owner authentication required
+  /api/v1/scout/run:
+    post:
+      operationId: runOpportunityScout
+      summary: Run a discovery scan now
+      description: Manual runs are subject to the same six-hour cooldown as scheduled runs. The Scout never submits applications or executes paid work.
+      security:
+        - ownerSession: []
+      responses:
+        "202":
+          description: Discovery run completed and its result is available
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          description: Owner authentication required
+        "409":
+          description: Another discovery run is already in progress
+        "429":
+          description: Six-hour source API cooldown has not elapsed
+
+  /api/v1/tasks/{id}/attempts:
+    get:
+      operationId: listTaskAttempts
+      summary: List durable execution attempts for a task
+      security:
+        - ownerSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Attempt history with worker identity, lease timestamps and failure classification
+        "404":
+          description: Task not found
+  /api/v1/tasks/dead-letters:
+    get:
+      operationId: listTaskDeadLetters
+      summary: List unresolved dead-letter tasks
+      security:
+        - ownerSession: []
+      responses:
+        "200":
+          description: Tasks that exhausted automatic retries and require owner review
+  /api/v1/tasks/{id}/cancel:
+    post:
+      operationId: cancelTask
+      summary: Cancel a queued or running task
+      description: A running HTTP call may finish in the background, but its result is discarded after cancellation.
+      security:
+        - ownerSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Task cancelled
+        "401":
+          description: Owner authentication required
+        "404":
+          description: Task not found
+        "409":
+          description: Task is already terminal
+  /api/v1/tasks/{id}/retry:
+    post:
+      operationId: retryDeadLetterTask
+      summary: Requeue an unresolved dead-letter task
+      description: Owner-triggered retry preserves existing attempt history and grants three additional attempts.
+      security:
+        - ownerSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Dead-letter task requeued
+        "401":
+          description: Owner authentication required
+        "409":
+          description: Task is not an unresolved dead letter
+
+  /api/v1/agent-registry:
+    get:
+      operationId: listAgentDefinitions
+      summary: List configured specialist agents
+      security:
+        - ownerSession: []
+      responses:
+        "200":
+          description: Agent identity, workflow, schemas, permissions and execution limits
+  /api/v1/agent-registry/{agentKey}:
+    get:
+      operationId: getAgentDefinition
+      summary: Get a specialist agent and its available tools
+      security:
+        - ownerSession: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Agent definition and permission-filtered tool catalogue
+        "404":
+          description: Agent not found
+  /api/v1/agent-registry/{agentKey}/messages:
+    post:
+      operationId: submitAgentMessage
+      summary: Submit a versioned structured message to a specialist agent
+      security:
+        - ownerSession: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema: { type: string }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input]
+              properties:
+                input: { type: object }
+                priority: { type: integer, minimum: 0, maximum: 100 }
+                correlationId: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Structured message and execution task queued
+        "400":
+          description: Input schema validation failed
+        "403":
+          description: Agent is disabled or unavailable
+        "409":
+          description: Idempotency key was reused with a different payload
+  /api/v1/agent-messages/{messageId}:
+    get:
+      operationId: getAgentMessage
+      summary: Get structured agent message and processing status
+      security:
+        - ownerSession: []
+      parameters:
+        - name: messageId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Message envelope, task reference and processing status
+        "404":
+          description: Message not found
+  /api/v1/agent-registry/{agentKey}/memory:
+    get:
+      operationId: searchAgentMemory
+      summary: Search an agent's permitted persistent memory
+      security:
+        - ownerSession: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema: { type: string }
+        - name: query
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 500 }
+        - name: memoryType
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: Relevant unexpired memory records visible to the agent
+    post:
+      operationId: storeAgentMemory
+      summary: Store private or owner-shared agent memory
+      security:
+        - ownerSession: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memoryType, summary, content]
+              properties:
+                memoryType: { type: string }
+                namespace: { type: string, maxLength: 120 }
+                visibility: { type: string, enum: [PRIVATE, SHARED] }
+                summary: { type: string, minLength: 1, maxLength: 1000 }
+                content: { type: object }
+                expiresAt: { type: string, format: date-time }
+      responses:
+        "201":
+          description: Memory stored
+  /api/v1/agent-registry/{agentKey}/tools/{toolKey}:
+    post:
+      operationId: invokeAgentTool
+      summary: Invoke a tool through the agent permission and risk gate
+      security:
+        - ownerSession: []
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema: { type: string }
+        - name: toolKey
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input]
+              properties:
+                input: { type: object }
+      responses:
+        "200":
+          description: Validated tool result
+        "403":
+          description: Tool is not allowlisted or permission/risk policy denied it
+        "504":
+          description: Tool execution timed out

@@ -17,6 +17,12 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    mem_limit: 1g
+    cpus: 1.0
+    stop_grace_period: 30s
+    logging:
+      driver: local
+      options: { max-size: "10m", max-file: "3" }
     restart: unless-stopped
     networks: [aic-internal]
 
@@ -34,6 +40,12 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    mem_limit: 256m
+    cpus: 0.5
+    stop_grace_period: 15s
+    logging:
+      driver: local
+      options: { max-size: "10m", max-file: "3" }
     restart: unless-stopped
     networks: [aic-internal]
 
@@ -49,6 +61,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${POSTGRES_POOL_SIZE:-10}
       AIC_ENV: ${AIC_ENV:-local}
+      AIC_AGENT_RUNTIME_TOKEN: ${AIC_AGENT_RUNTIME_TOKEN:-}
       AIC_DEMO_MODE: ${AIC_DEMO_MODE:-true}
       AIC_EXECUTION_ENABLED: ${AIC_EXECUTION_ENABLED:-false}
       AIC_SESSION_SECRET: ${AIC_SESSION_SECRET:-}
@@ -56,6 +69,16 @@ services:
       AIC_MFA_REQUIRED: ${AIC_MFA_REQUIRED:-true}
       AIC_TIMEZONE: ${AIC_TIMEZONE:-UTC}
       AIC_TASK_POLL_INTERVAL_MS: ${AIC_TASK_POLL_INTERVAL_MS:-5000}
+      AIC_TASK_LEASE_SECONDS: ${AIC_TASK_LEASE_SECONDS:-30}
+      AIC_TASK_RECOVERY_INTERVAL_MS: ${AIC_TASK_RECOVERY_INTERVAL_MS:-10000}
+      AIC_SCOUT_ENABLED: ${AIC_SCOUT_ENABLED:-true}
+      AIC_SCOUT_SCHEDULER_ENABLED: ${AIC_SCOUT_SCHEDULER_ENABLED:-true}
+      AIC_SCOUT_INITIAL_DELAY_MS: ${AIC_SCOUT_INITIAL_DELAY_MS:-60000}
+      AIC_SCOUT_INTERVAL_MS: ${AIC_SCOUT_INTERVAL_MS:-21600000}
+      AIC_SCOUT_MIN_FIT_SCORE: ${AIC_SCOUT_MIN_FIT_SCORE:-45}
+      AIC_SCOUT_MAX_CANDIDATES: ${AIC_SCOUT_MAX_CANDIDATES:-40}
+      AIC_SCOUT_COUNTRY_CODE: ${AIC_SCOUT_COUNTRY_CODE:-IR}
+      AIC_SCOUT_PROFILE_SKILLS: ${AIC_SCOUT_PROFILE_SKILLS:-Java,Spring Boot,React,Next.js,TypeScript,Node.js,NestJS,SQL,PostgreSQL,Oracle,Docker,WordPress,WooCommerce,Automation,API Integration,Blockchain,Web3,Solidity}
       AIC_EMAIL_POLL_INTERVAL_MS: ${AIC_EMAIL_POLL_INTERVAL_MS:-15000}
       AIC_DAILY_REPORT_CRON: ${AIC_DAILY_REPORT_CRON:-0 0 9 * * *}
       AIC_INITIAL_ADMIN_EMAIL: ${AIC_INITIAL_ADMIN_EMAIL:-}
@@ -79,12 +102,20 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      agent-runtime:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
       interval: 15s
       timeout: 5s
       retries: 10
       start_period: 45s
+    mem_limit: 1g
+    cpus: 1.0
+    stop_grace_period: 30s
+    logging:
+      driver: local
+      options: { max-size: "10m", max-file: "3" }
     restart: unless-stopped
     networks: [aic-internal]
 
@@ -94,12 +125,16 @@ services:
       dockerfile: Dockerfile
     environment:
       AIC_ENV: ${AIC_ENV:-local}
+      AIC_AGENT_RUNTIME_TOKEN: ${AIC_AGENT_RUNTIME_TOKEN:-}
       AIC_DEMO_MODE: ${AIC_DEMO_MODE:-true}
       AIC_EXECUTION_ENABLED: ${AIC_EXECUTION_ENABLED:-false}
       LLM_API_BASE_URL: ${LLM_API_BASE_URL:-https://api.openai.com/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_DEFAULT_MODEL: ${LLM_DEFAULT_MODEL:-}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-45}
+      AIC_SCOUT_REMOTIVE_ENABLED: ${AIC_SCOUT_REMOTIVE_ENABLED:-true}
+      AIC_SCOUT_ARBEITNOW_ENABLED: ${AIC_SCOUT_ARBEITNOW_ENABLED:-false}
+      AIC_SCOUT_PROFILE_SKILLS: ${AIC_SCOUT_PROFILE_SKILLS:-Java,Spring Boot,React,Next.js,TypeScript,Node.js,NestJS,SQL,PostgreSQL,Oracle,Docker,WordPress,WooCommerce,Automation,API Integration,Blockchain,Web3,Solidity}
     ports:
       - "127.0.0.1:${AGENT_RUNTIME_PORT:-8000}:8000"
     healthcheck:
@@ -107,6 +142,12 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+    mem_limit: 512m
+    cpus: 1.0
+    stop_grace_period: 15s
+    logging:
+      driver: local
+      options: { max-size: "10m", max-file: "3" }
     restart: unless-stopped
     networks: [aic-internal]
 
@@ -124,6 +165,18 @@ services:
     depends_on:
       core-api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/aic/auth/status').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    mem_limit: 512m
+    cpus: 0.75
+    stop_grace_period: 15s
+    logging:
+      driver: local
+      options: { max-size: "10m", max-file: "3" }
     restart: unless-stopped
     networks: [aic-internal]
 

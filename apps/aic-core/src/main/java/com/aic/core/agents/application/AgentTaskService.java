@@ -27,18 +27,28 @@ public class AgentTaskService {
     @Transactional
     public UUID createMissionAndTask(String title, String type, String agentKey,
                                      Map<String, Object> input, String idempotencyKey) {
-        if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 200)
-            throw new IllegalArgumentException("A stable idempotency key is required");
+        return createMissionAndTask(title, type, agentKey, input, idempotencyKey, 0);
+    }
+
+    @Transactional
+    public UUID createMissionAndTask(String title, String type, String agentKey,
+                                     Map<String, Object> input, String idempotencyKey, int priority) {
+        if (priority < 0 || priority > 100) throw new IllegalArgumentException("Task priority must be between 0 and 100");
+        if (idempotencyKey != null && idempotencyKey.length() > 200)
+            throw new IllegalArgumentException("Idempotency key must not exceed 200 characters");
         try {
             String inputJson = mapper.writeValueAsString(input);
             String requestHash = sha256(inputJson);
+            String effectiveIdempotencyKey = idempotencyKey == null || idempotencyKey.isBlank()
+                ? "auto:" + type + ":" + requestHash
+                : idempotencyKey;
 
             var existing = jdbc.query("""
                 SELECT id, request_hash FROM aic_agent_tasks WHERE idempotency_key=?
                 """, (rs, row) -> Map.of(
                     "id", rs.getObject("id", UUID.class),
                     "requestHash", rs.getString("request_hash") == null ? "" : rs.getString("request_hash")
-                ), idempotencyKey);
+                ), effectiveIdempotencyKey);
             if (!existing.isEmpty()) {
                 if (!requestHash.equals(existing.getFirst().get("requestHash")))
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency key was already used with a different task payload");
@@ -54,15 +64,15 @@ public class AgentTaskService {
                 """, missionId, title, missionDescription, type);
 
             int inserted = jdbc.update("""
-                INSERT INTO aic_agent_tasks(id, mission_id, agent_key, task_type, status, input_json, idempotency_key, request_hash)
-                VALUES (?, ?, ?, ?, 'QUEUED', ?::jsonb, ?, ?)
+                INSERT INTO aic_agent_tasks(id, mission_id, agent_key, task_type, status, input_json, idempotency_key, request_hash, priority)
+                VALUES (?, ?, ?, ?, 'QUEUED', ?::jsonb, ?, ?, ?)
                 ON CONFLICT (idempotency_key) DO NOTHING
-                """, taskId, missionId, agentKey, type, inputJson, idempotencyKey, requestHash);
+                """, taskId, missionId, agentKey, type, inputJson, effectiveIdempotencyKey, requestHash, priority);
 
             if (inserted == 1) return taskId;
 
             jdbc.update("DELETE FROM aic_missions WHERE id=?", missionId);
-            var winner = jdbc.queryForList("SELECT id, request_hash FROM aic_agent_tasks WHERE idempotency_key=?", idempotencyKey);
+            var winner = jdbc.queryForList("SELECT id, request_hash FROM aic_agent_tasks WHERE idempotency_key=?", effectiveIdempotencyKey);
             if (winner.isEmpty()) throw new IllegalStateException("Idempotency record disappeared during task creation");
             String winnerHash = String.valueOf(winner.getFirst().get("request_hash"));
             if (!requestHash.equals(winnerHash))

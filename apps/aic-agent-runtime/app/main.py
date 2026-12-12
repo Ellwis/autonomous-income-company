@@ -3,10 +3,13 @@ from __future__ import annotations
 import os
 from typing import Any, Literal, TypedDict
 
-import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from langgraph.graph import END, START, StateGraph
+
+from app.llm import call_model as _call_model
+from app.scout import discover_opportunities
+from app.agent_workflows import execute_agent_workflow
 
 
 class ProjectInput(BaseModel):
@@ -26,37 +29,6 @@ class ProjectState(TypedDict, total=False):
     analysis: dict[str, Any]
     proposal: str
     operation: str
-
-
-def _call_model(system_prompt: str, user_prompt: str) -> str | None:
-    api_key = os.getenv("LLM_API_KEY", "").strip()
-    if not api_key:
-        return None
-
-    base_url = os.getenv("LLM_API_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("LLM_DEFAULT_MODEL", "").strip()
-    if not model:
-        return None
-
-    try:
-        response = httpx.post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "temperature": 0.2,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            },
-            timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "45")),
-        )
-        response.raise_for_status()
-        payload = response.json()
-        return payload["choices"][0]["message"]["content"]
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
-        return None
 
 
 def normalize_node(state: ProjectState) -> ProjectState:
@@ -215,7 +187,8 @@ app = FastAPI(
 async def health() -> dict[str, Any]:
     return {
         "status": "UP",
-        "mode": "demo" if not os.getenv("LLM_API_KEY") else "llm-enabled",
+        "mode": "llm-enabled" if os.getenv("LLM_API_KEY", "").strip() and os.getenv("LLM_DEFAULT_MODEL", "").strip() else "demo",
+        "llmEnabled": bool(os.getenv("LLM_API_KEY", "").strip() and os.getenv("LLM_DEFAULT_MODEL", "").strip()),
         "langGraphEnabled": True,
         "executionEnabled": False,
     }
@@ -229,6 +202,61 @@ async def analyze_endpoint(payload: ProjectInput) -> dict[str, Any]:
 @app.post("/v1/proposals/draft")
 async def proposal_endpoint(payload: ProjectInput) -> dict[str, Any]:
     return analyze_project(payload, "proposal")
+
+
+class ScoutRequest(BaseModel):
+    profileSkills: list[str] = Field(default_factory=list, max_length=40)
+    countryCode: str = Field(default="IR", min_length=2, max_length=2, pattern="^[A-Z]{2}$")
+    minFitScore: int = Field(default=40, ge=0, le=100)
+    maxCandidates: int = Field(default=30, ge=1, le=100)
+
+
+@app.post("/v1/scout/discover")
+async def scout_endpoint(request: Request) -> dict[str, Any]:
+    raw_body = await request.body()
+    if raw_body:
+        payload = ScoutRequest.model_validate_json(raw_body)
+    else:
+        payload = ScoutRequest.model_validate({
+            "profileSkills": request.query_params.getlist("profileSkills"),
+            "countryCode": request.query_params.get("countryCode", "IR"),
+            "minFitScore": request.query_params.get("minFitScore", 40),
+            "maxCandidates": request.query_params.get("maxCandidates", 30),
+        })
+    result = discover_opportunities(
+        profile_skills=payload.profileSkills or None,
+        country_code=payload.countryCode,
+        min_fit_score=payload.minFitScore,
+        max_candidates=payload.maxCandidates,
+    )
+    return {**result, "executionEnabled": False}
+
+
+class AgentExecutionMessage(BaseModel):
+    schemaVersion: Literal["1.0"]
+    messageId: str = Field(min_length=1, max_length=80)
+    correlationId: str = Field(min_length=1, max_length=80)
+    agentKey: str = Field(min_length=1, max_length=80)
+    agentVersion: int = Field(ge=1)
+    workflowKey: str = Field(min_length=1, max_length=100)
+    config: dict[str, Any] = Field(default_factory=dict)
+    input: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/v1/agents/execute")
+async def execute_agent_endpoint(
+    payload: AgentExecutionMessage,
+    service_token: str | None = Header(default=None, alias="X-AIC-Service-Token"),
+) -> dict[str, Any]:
+    import hmac
+
+    expected = os.getenv("AIC_AGENT_RUNTIME_TOKEN", "").strip()
+    if os.getenv("AIC_ENV", "local").lower() != "local":
+        if not expected:
+            raise HTTPException(status_code=503, detail="Agent Runtime service authentication is not configured")
+        if not hmac.compare_digest(expected, service_token or ""):
+            raise HTTPException(status_code=401, detail="Invalid Core service identity")
+    return execute_agent_workflow(payload.model_dump())
 
 
 @app.post("/v1/agents/plan")
