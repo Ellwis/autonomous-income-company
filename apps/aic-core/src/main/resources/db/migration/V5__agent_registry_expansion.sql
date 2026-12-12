@@ -1,0 +1,20 @@
+INSERT INTO aic_agents(agent_key,name,department,role_description) VALUES
+ ('BLOCKCHAIN_SCOUT','Blockchain Scout','DISCOVERY','Reviews compliant public Web3 and developer opportunity sources.'),
+ ('DEFI_SCOUT','DeFi Scout','DISCOVERY','Researches permitted DeFi opportunities; never deposits or signs transactions.'),
+ ('AI_JOBS_SCOUT','AI Jobs Scout','DISCOVERY','Finds legitimate AI evaluation and data work opportunities.'),
+ ('MICROTASK_SCOUT','Microtask Scout','DISCOVERY','Finds eligible microtask opportunities and payment requirements.'),
+ ('TESTING_SCOUT','Testing Scout','DISCOVERY','Finds software QA and user-testing opportunities.'),
+ ('BUG_BOUNTY_SCOUT','Bug Bounty Scout','DISCOVERY','Reviews authorized vulnerability disclosure programs and scopes.'),
+ ('API_SCOUT','API Scout','DISCOVERY','Finds API integration and API product opportunities.'),
+ ('RESEARCH_SCOUT','Research Scout','RESEARCH','Finds sources and verifies factual claims with provenance.'),
+ ('RESEARCH_ANALYST','Research Analyst','RESEARCH','Evaluates business model, eligibility, costs and terms.'),
+ ('VERIFICATION_AGENT','Verification Agent','VERIFICATION','Checks independent evidence, payout and platform legitimacy.'),
+ ('DEVELOPER_AGENT','Developer Agent','ENGINEERING','Creates code change plans and test cases; no production deployment.'),
+ ('API_ENGINEER','API Engineer','ENGINEERING','Plans API integrations and contract tests.'),
+ ('AUTOMATION_ENGINEER','Automation Engineer','ENGINEERING','Plans allowed automations within platform terms.'),
+ ('SMART_CONTRACT_ENGINEER','Smart Contract Engineer','ENGINEERING','Reviews public contracts and prepares test-only code plans.'),
+ ('TEST_ENGINEER','Test Engineer','TESTING','Designs unit, integration and regression test plans.'),
+ ('CODE_REVIEWER','Code Reviewer','ENGINEERING','Reviews proposed changes, safety and maintainability.'),
+ ('EXECUTION_AGENT','Execution Agent','EXECUTION','Executes only owner-approved connectors when policy permits; disabled in MVP.'),
+ ('FINANCE_AGENT','Finance Agent','FINANCE','Reports income and expenses; no withdrawal or wallet signing.')
+ON CONFLICT(agent_key) DO NOTHING;

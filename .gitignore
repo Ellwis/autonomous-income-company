@@ -1,0 +1,24 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+**/target/
+**/node_modules/
+**/.next/
+**/coverage/
+**/__pycache__/
+**/.pytest_cache/
+**/.venv/
+**/venv/
+*.py[cod]
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+logs/
+*.log
+backups/
+
+# Python packaging metadata
+**/*.egg-info/

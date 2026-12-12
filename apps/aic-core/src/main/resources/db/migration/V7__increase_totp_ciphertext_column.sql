@@ -1,0 +1,1 @@
+ALTER TABLE aic_users ALTER COLUMN totp_secret TYPE VARCHAR(256);

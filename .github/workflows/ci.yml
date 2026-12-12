@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core API tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.2-alpine
+        env:
+          POSTGRES_DB: aic
+          POSTGRES_USER: aic
+          POSTGRES_PASSWORD: aic-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aic -d aic"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/aic
+      SPRING_DATASOURCE_USERNAME: aic
+      SPRING_DATASOURCE_PASSWORD: aic-ci-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Verify
+        working-directory: apps/aic-core
+        run: mvn -B verify
+
+  agent-runtime:
+    name: Agent runtime tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/aic-agent-runtime/pyproject.toml
+      - name: Install
+        working-directory: apps/aic-agent-runtime
+        run: python -m pip install '.[dev]'
+      - name: Test
+        working-directory: apps/aic-agent-runtime
+        run: pytest
+
+  web:
+    name: Web typecheck and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        working-directory: apps/aic-web
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        working-directory: apps/aic-web
+        run: npm run typecheck
+      - name: Build
+        working-directory: apps/aic-web
+        run: npm run build

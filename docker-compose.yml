@@ -1,0 +1,136 @@
+name: ${COMPOSE_PROJECT_NAME:-aic}
+
+services:
+  postgres:
+    image: postgres:17.2-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    networks: [aic-internal]
+
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [aic-internal]
+
+  core-api:
+    build:
+      context: ./apps/aic-core
+      dockerfile: Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-aic}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-aic}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${POSTGRES_POOL_SIZE:-10}
+      AIC_ENV: ${AIC_ENV:-local}
+      AIC_DEMO_MODE: ${AIC_DEMO_MODE:-true}
+      AIC_EXECUTION_ENABLED: ${AIC_EXECUTION_ENABLED:-false}
+      AIC_SESSION_SECRET: ${AIC_SESSION_SECRET:-}
+      AIC_ENCRYPTION_KEY: ${AIC_ENCRYPTION_KEY:-}
+      AIC_MFA_REQUIRED: ${AIC_MFA_REQUIRED:-true}
+      AIC_TIMEZONE: ${AIC_TIMEZONE:-UTC}
+      AIC_TASK_POLL_INTERVAL_MS: ${AIC_TASK_POLL_INTERVAL_MS:-5000}
+      AIC_EMAIL_POLL_INTERVAL_MS: ${AIC_EMAIL_POLL_INTERVAL_MS:-15000}
+      AIC_DAILY_REPORT_CRON: ${AIC_DAILY_REPORT_CRON:-0 0 9 * * *}
+      AIC_INITIAL_ADMIN_EMAIL: ${AIC_INITIAL_ADMIN_EMAIL:-}
+      AIC_INITIAL_ADMIN_PASSWORD: ${AIC_INITIAL_ADMIN_PASSWORD:-}
+      AIC_SESSION_COOKIE_SECURE: ${AIC_SESSION_COOKIE_SECURE:-false}
+      OWNER_NOTIFICATION_EMAIL: ${OWNER_NOTIFICATION_EMAIL:-}
+      EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:-}
+      ALERT_EMAIL_ENABLED: ${ALERT_EMAIL_ENABLED:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      BLOCKCHAIN_ENABLED: ${BLOCKCHAIN_ENABLED:-false}
+      EVM_RPC_URLS: ${EVM_RPC_URLS:-}
+      EVM_CHAIN_IDS: ${EVM_CHAIN_IDS:-}
+    ports:
+      - "127.0.0.1:${CORE_API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+    restart: unless-stopped
+    networks: [aic-internal]
+
+  agent-runtime:
+    build:
+      context: ./apps/aic-agent-runtime
+      dockerfile: Dockerfile
+    environment:
+      AIC_ENV: ${AIC_ENV:-local}
+      AIC_DEMO_MODE: ${AIC_DEMO_MODE:-true}
+      AIC_EXECUTION_ENABLED: ${AIC_EXECUTION_ENABLED:-false}
+      LLM_API_BASE_URL: ${LLM_API_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_DEFAULT_MODEL: ${LLM_DEFAULT_MODEL:-}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-45}
+    ports:
+      - "127.0.0.1:${AGENT_RUNTIME_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [aic-internal]
+
+  web:
+    build:
+      context: ./apps/aic-web
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      NEXT_TELEMETRY_DISABLED: "1"
+      AIC_CORE_INTERNAL_URL: http://core-api:8080
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    depends_on:
+      core-api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [aic-internal]
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  aic-internal:
+    driver: bridge

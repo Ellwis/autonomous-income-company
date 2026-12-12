@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aic.local/contracts/schemas/task-contract.schema.json",
+  "title": "AIC Task Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "messageId",
+    "taskId",
+    "missionId",
+    "correlationId",
+    "agentType",
+    "taskType",
+    "schemaVersion",
+    "priority",
+    "createdAt",
+    "deadlineAt",
+    "attempt",
+    "idempotencyKey",
+    "policyContext"
+  ],
+  "properties": {
+    "messageId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "taskId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "missionId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "parentTaskId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "agentType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "taskType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "priority": {
+      "enum": [
+        "LOW",
+        "NORMAL",
+        "HIGH",
+        "CRITICAL"
+      ]
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "deadlineAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 200
+    },
+    "inputRef": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500
+    },
+    "policyContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowedTools",
+        "maxCostUsd",
+        "maxDurationSeconds"
+      ],
+      "properties": {
+        "allowedTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "maxCostUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "maxDurationSeconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}
