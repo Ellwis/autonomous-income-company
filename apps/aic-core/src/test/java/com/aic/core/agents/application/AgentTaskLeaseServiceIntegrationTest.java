@@ -22,6 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
     "aic.environment=test",
+    "aic.security.enabled=true",
     "aic.demo-mode=true",
     "aic.execution-enabled=false",
     "aic.session-cookie-secure=false",

@@ -251,7 +251,8 @@ async def execute_agent_endpoint(
     import hmac
 
     expected = os.getenv("AIC_AGENT_RUNTIME_TOKEN", "").strip()
-    if os.getenv("AIC_ENV", "local").lower() != "local":
+    runtime_auth_enabled = os.getenv("AIC_AGENT_RUNTIME_AUTH_ENABLED", "false").strip().lower() == "true"
+    if runtime_auth_enabled:
         if not expected:
             raise HTTPException(status_code=503, detail="Agent Runtime service authentication is not configured")
         if not hmac.compare_digest(expected, service_token or ""):

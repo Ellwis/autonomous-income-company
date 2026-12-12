@@ -38,17 +38,19 @@ def test_local_agent_execution_ignores_service_token_even_when_configured(monkey
     assert response.status_code == 200
 
 
-def test_production_agent_execution_fails_closed_without_service_token(monkeypatch):
+def test_production_agent_execution_is_unprotected_when_runtime_auth_is_disabled(monkeypatch):
     monkeypatch.setenv("AIC_ENV", "production")
+    monkeypatch.setenv("AIC_AGENT_RUNTIME_AUTH_ENABLED", "false")
     monkeypatch.delenv("AIC_AGENT_RUNTIME_TOKEN", raising=False)
 
     response = client.post("/v1/agents/execute", json=payload())
 
-    assert response.status_code == 503
+    assert response.status_code == 200
 
 
-def test_production_agent_execution_rejects_invalid_service_token(monkeypatch):
+def test_agent_execution_auth_can_be_explicitly_enabled(monkeypatch):
     monkeypatch.setenv("AIC_ENV", "production")
+    monkeypatch.setenv("AIC_AGENT_RUNTIME_AUTH_ENABLED", "true")
     monkeypatch.setenv("AIC_AGENT_RUNTIME_TOKEN", "expected-core-token")
 
     response = client.post("/v1/agents/execute", json=payload(),
@@ -57,8 +59,9 @@ def test_production_agent_execution_rejects_invalid_service_token(monkeypatch):
     assert response.status_code == 401
 
 
-def test_non_local_agent_execution_requires_core_service_token(monkeypatch):
+def test_non_local_agent_execution_requires_core_service_token_when_auth_is_enabled(monkeypatch):
     monkeypatch.setenv("AIC_ENV", "staging")
+    monkeypatch.setenv("AIC_AGENT_RUNTIME_AUTH_ENABLED", "true")
     monkeypatch.setenv("AIC_AGENT_RUNTIME_TOKEN", "staging-core-token")
 
     denied = client.post("/v1/agents/execute", json=payload())

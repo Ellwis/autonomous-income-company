@@ -11,7 +11,6 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(properties = {
     "aic.environment=test",
-    "aic.security.enabled=false",
     "aic.demo-mode=true",
     "aic.execution-enabled=false",
     "aic.encryption-key=this-is-a-test-encryption-key-with-more-than-32-characters"

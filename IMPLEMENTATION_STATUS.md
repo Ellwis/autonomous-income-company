@@ -7,8 +7,8 @@
 
 ## Implemented
 
-- First-run owner setup with one-time setup gate.
-- Password authentication (BCrypt), TOTP MFA with scannable Google Authenticator QR enrollment and manual-key fallback, AES-GCM encrypted TOTP secret, HttpOnly/SameSite Strict cookie and login attempt throttling.
+- First-run owner setup and password/TOTP MFA flows remain implemented, but Core API authentication is temporarily disabled by default (`AIC_SECURITY_ENABLED=false`) at owner request.
+- Agent Runtime service-token authentication is also temporarily disabled by default (`AIC_AGENT_RUNTIME_AUTH_ENABLED=false`). Do not expose either service publicly until both controls are restored.
 - Spring Boot Core APIs and PostgreSQL migrations through V12 (automated opportunity Scout, durable task leases/attempts/DLQ, specialist agent definitions, tool catalogue, scoped memory and structured agent messages).
 - Mission/task records, priority-ordered PostgreSQL `FOR UPDATE SKIP LOCKED` claiming, per-agent concurrency limits, worker ownership, expiring leases, bounded heartbeats, execution deadlines, restart recovery, exponential retry/backoff, failure classification, cancellation, attempt history and owner-triggered dead-letter requeue. Existing polling scheduler remains active; Redis is provisioned but not used for task delivery.
 - Python FastAPI + LangGraph workflow for project analysis and proposal drafting.
@@ -25,7 +25,7 @@
 - Persistent agent memory with private/shared visibility, category, namespace, full-text relevance retrieval, owner isolation and expiry cleanup.
 - Controlled Tool Registry with input schemas, required permissions, risk ceiling, availability and timeouts. Only memory search/store and opportunity read executors are enabled; finance summary/task creation remain planned. Every invocation is permission-checked and audited.
 - Agent registry performance metrics and owner-decided optimization recommendations.
-- Infrastructure hardening: graceful shutdown, Hikari timeouts, JSON structured console logs, Core readiness checks for PostgreSQL and Agent Runtime, environment-specific local/production profiles, Compose service dependency ordering, health checks, resource caps and log rotation. Production structured agent execution requires a Core-to-Runtime shared token.
+- Infrastructure hardening: graceful shutdown, Hikari timeouts, JSON structured console logs, Core readiness checks for PostgreSQL and Agent Runtime, environment-specific local/production profiles, Compose service dependency ordering, health checks, resource caps and log rotation. Runtime service-token validation is temporarily disabled by default; restore it before public/production deployment.
 - Engineering issue register and change/test-plan drafts.
 - Watch-only EVM wallet configuration and native-coin incoming transaction scanner.
 - Next.js dashboard for setup/login, opportunities, research/verification/testing, proposals, approvals, projects, tasks, finance, agents, missions, optimization, engineering, wallet and email.
@@ -35,8 +35,8 @@
 
 | Check | Result |
 |---|---|
-| Spring Core tests | **43 passed, 0 failures, 0 errors, 0 skipped** (JDK 21, isolated PostgreSQL test DB) |
-| Python Agent Runtime tests | **22 passed** |
+| Spring Core tests | **44 passed, 0 failures, 0 errors, 0 skipped** (JDK 21, isolated PostgreSQL test DB) |
+| Python Agent Runtime tests | **24 passed** |
 | Next.js MFA QR rendering test | **1 passed** |
 | Next.js typecheck / production build | **Passed on Next.js 15.5.29 + React 19.0.1** |
 | npm production dependency audit | **0 vulnerabilities** |
@@ -47,7 +47,7 @@
 | Dashboard | **HTTP 200** |
 | Same-origin API proxy | **HTTP 200** |
 | First scheduled Scout run | **COMPLETED / DEMO; 13 source listings fetched, 3 relevant leads stored, 0 duplicates** |
-| Anonymous protected endpoint | **HTTP 403** |
+| Anonymous Core API endpoint | **HTTP 200 (authentication intentionally disabled)** |
 | PostgreSQL migration version | **V12 in isolated test DB; local application DB remains V10 (not migrated/deployed)** |
 | .env permissions | **0600** |
 
@@ -73,7 +73,7 @@ Local service URLs:
 - Browser automation is not active.
 - Prometheus/Grafana dashboards and full distributed tracing are not wired into this release.
 - Backup encryption/off-host transfer/retention is not fully automated.
-- MFA recovery codes, CSRF/session revocation review and production security review remain outstanding.
+- Core API authentication and Agent Runtime service-token authentication are temporarily disabled by owner request. Do not expose services publicly. Restore both controls before production/public deployment. MFA recovery codes, CSRF/session revocation review and production security review remain outstanding.
 - Reverse proxy, TLS, firewall/SSH hardening, host-level capacity planning and Gardo VPS deployment remain outstanding. Compose now applies per-service CPU/memory caps and local log rotation.
 
 ## Owner's first action
