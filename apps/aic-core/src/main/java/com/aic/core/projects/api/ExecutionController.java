@@ -26,12 +26,15 @@ public class ExecutionController {
     public record SubmitRequest(@NotBlank @Size(min=66,max=66) String txHash) {}
     private final JdbcTemplate jdbc; private final AuditService audit; private final BlockchainIndexer indexer; private final ObjectMapper mapper;
     private final boolean walletTransferEnabled;
+    private final boolean securityEnabled;
     private final java.util.Set<Long> allowedWalletChainIds;
     public ExecutionController(JdbcTemplate jdbc, AuditService audit, BlockchainIndexer indexer, ObjectMapper mapper,
             @org.springframework.beans.factory.annotation.Value("${aic.wallet-transfer-enabled:false}") boolean walletTransferEnabled,
-            @org.springframework.beans.factory.annotation.Value("${aic.wallet-allowed-chain-ids:11155111,80002,84532}") String allowedChainIds) {
+            @org.springframework.beans.factory.annotation.Value("${aic.wallet-allowed-chain-ids:11155111,80002,84532}") String allowedChainIds,
+            @org.springframework.beans.factory.annotation.Value("${aic.security.enabled:false}") boolean securityEnabled) {
         this.jdbc = jdbc; this.audit = audit; this.indexer = indexer; this.mapper = mapper; this.walletTransferEnabled = walletTransferEnabled;
         this.allowedWalletChainIds = java.util.Arrays.stream(allowedChainIds.split(",")).map(String::trim).filter(v -> !v.isBlank()).map(Long::parseLong).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        this.securityEnabled = securityEnabled;
     }
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
@@ -192,6 +195,7 @@ public class ExecutionController {
         return Map.of("data", jdbc.queryForList("SELECT * FROM aic_execution_plans WHERE (?='ALL' OR status=?) ORDER BY created_at DESC LIMIT 200", status.toUpperCase(), status.toUpperCase()));
     }
     private void requireOwner(Authentication auth) {
+        if (!securityEnabled) return;
         if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getName()) ||
                 auth.getAuthorities().stream().noneMatch(a -> "ROLE_OWNER".equals(a.getAuthority())))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Owner authentication is required");

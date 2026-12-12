@@ -55,9 +55,11 @@ public class OpportunityResearchController {
     private final JdbcTemplate jdbc;
     private final AuditService audit;
     private final AgentRuntimeClient runtime;
+    private final boolean securityEnabled;
 
-    public OpportunityResearchController(JdbcTemplate jdbc, AuditService audit, AgentRuntimeClient runtime) {
-        this.jdbc = jdbc; this.audit = audit; this.runtime = runtime;
+    public OpportunityResearchController(JdbcTemplate jdbc, AuditService audit, AgentRuntimeClient runtime,
+            @org.springframework.beans.factory.annotation.Value("${aic.security.enabled:false}") boolean securityEnabled) {
+        this.jdbc = jdbc; this.audit = audit; this.runtime = runtime; this.securityEnabled = securityEnabled;
     }
 
     @PostMapping("/{id}/research")
@@ -238,6 +240,7 @@ public class OpportunityResearchController {
     private String json(Object value) { try { return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(value == null ? java.util.List.of() : value); } catch (Exception ex) { throw new IllegalStateException("Unable to serialize research result", ex); } }
 
     private void requireOwner(Authentication auth) {
+        if (!securityEnabled) return;
         if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getName()) ||
                 auth.getAuthorities().stream().noneMatch(a -> "ROLE_OWNER".equals(a.getAuthority())))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Owner authentication is required");

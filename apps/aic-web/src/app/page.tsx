@@ -58,6 +58,7 @@ function Badge({ children }: { children: React.ReactNode }) {
 
 export default function Home() {
   const [authenticated, setAuthenticated] = useState(false);
+  const [authenticationEnabled, setAuthenticationEnabled] = useState(true);
   const [authMode, setAuthMode] = useState<"setup" | "login">("setup");
   const [authEmail, setAuthEmail] = useState("owner@localhost");
   const [authPassword, setAuthPassword] = useState("");
@@ -172,10 +173,15 @@ export default function Home() {
     ])
       .then(async ([status, user]) => {
         if (!active) return;
+        setAuthenticationEnabled(status?.authenticationEnabled !== false);
         const needsSetup = Boolean(status?.setupRequired);
         setSetupRequired(needsSetup);
         setAuthMode(needsSetup ? "setup" : "login");
-        if (user) {
+        if (status?.authenticationEnabled === false) {
+          setMe(null);
+          setAuthenticated(true);
+          await refresh();
+        } else if (user) {
           setMe(user);
           setAuthenticated(true);
           await refresh();
@@ -536,7 +542,7 @@ MetaMask will open for final confirmation. This transaction may be irreversible.
         </nav>
         <div className="sidebar-bottom">
           <div className="user-chip"><div className="avatar">O</div><div><strong>Owner</strong><small>{me?.email || "AIC Owner"}</small></div></div>
-          <button className="logout" onClick={logout}>Sign out ↗</button>
+          {authenticationEnabled && <button className="logout" onClick={logout}>Sign out ↗</button>}
         </div>
       </aside>
 

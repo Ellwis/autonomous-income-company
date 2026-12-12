@@ -24,7 +24,11 @@ public class AgentLearningController {
         @Size(max=3000) String expectedResult, @NotBlank @Size(min=5,max=8000) String actualResult,
         @NotNull @Min(0) @Max(100) Integer qualityScore, @Size(max=4000) String ownerFeedback, Map<String,Object> evidence) {}
     private final JdbcTemplate jdbc; private final AuditService audit;
-    public AgentLearningController(JdbcTemplate jdbc, AuditService audit) { this.jdbc = jdbc; this.audit = audit; }
+    private final boolean securityEnabled;
+    public AgentLearningController(JdbcTemplate jdbc, AuditService audit,
+            @org.springframework.beans.factory.annotation.Value("${aic.security.enabled:false}") boolean securityEnabled) {
+        this.jdbc = jdbc; this.audit = audit; this.securityEnabled = securityEnabled;
+    }
 
     @PostMapping("/outcomes") @ResponseStatus(HttpStatus.CREATED)
     public Map<String,Object> record(@Valid @RequestBody OutcomeRequest request, Authentication auth) {
@@ -125,6 +129,7 @@ public class AgentLearningController {
         catch (Exception ex) { throw new IllegalStateException(ex); }
     }
     private void requireOwner(Authentication auth) {
+        if (!securityEnabled) return;
         if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getName()) ||
                 auth.getAuthorities().stream().noneMatch(a -> "ROLE_OWNER".equals(a.getAuthority())))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Owner authentication is required");

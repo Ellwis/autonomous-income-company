@@ -26,7 +26,11 @@ public class PaymentController {
     public record ReceivePaymentRequest(@NotBlank @Size(max=240) String providerReference,
         @NotBlank @Size(max=2000) String evidenceUrl, @NotBlank @Size(min=10,max=2000) String evidenceNote) {}
     private final JdbcTemplate jdbc; private final AuditService audit;
-    public PaymentController(JdbcTemplate jdbc, AuditService audit) { this.jdbc = jdbc; this.audit = audit; }
+    private final boolean securityEnabled;
+    public PaymentController(JdbcTemplate jdbc, AuditService audit,
+            @org.springframework.beans.factory.annotation.Value("${aic.security.enabled:false}") boolean securityEnabled) {
+        this.jdbc = jdbc; this.audit = audit; this.securityEnabled = securityEnabled;
+    }
 
     @PostMapping @ResponseStatus(HttpStatus.CREATED)
     public Map<String,Object> create(@Valid @RequestBody CreatePaymentRequest request, Authentication auth) {
@@ -90,6 +94,7 @@ public class PaymentController {
     }
     private String hash(String value) { try { return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))); } catch (java.security.NoSuchAlgorithmException ex) { throw new IllegalStateException(ex); } }
     private void requireOwner(Authentication auth) {
+        if (!securityEnabled) return;
         if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getName()) ||
                 auth.getAuthorities().stream().noneMatch(a -> "ROLE_OWNER".equals(a.getAuthority())))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Owner authentication is required");

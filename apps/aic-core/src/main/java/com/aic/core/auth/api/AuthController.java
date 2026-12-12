@@ -35,20 +35,22 @@ public class AuthController {
     private final SecretCryptoService secretCrypto;
     private final boolean secureCookie;
     private final boolean mfaRequired;
+    private final boolean securityEnabled;
 
     public AuthController(JdbcTemplate jdbc, PasswordEncoder passwordEncoder, JwtService jwtService,
             TotpService totpService, SecretCryptoService secretCrypto,
             @Value("${aic.session-cookie-secure:false}") boolean secureCookie,
-            @Value("${aic.mfa-required:true}") boolean mfaRequired) {
+            @Value("${aic.mfa-required:true}") boolean mfaRequired,
+            @Value("${aic.security.enabled:false}") boolean securityEnabled) {
         this.jdbc = jdbc; this.passwordEncoder = passwordEncoder; this.jwtService = jwtService;
         this.totpService = totpService; this.secretCrypto = secretCrypto;
-        this.secureCookie = secureCookie; this.mfaRequired = mfaRequired;
+        this.secureCookie = secureCookie; this.mfaRequired = mfaRequired; this.securityEnabled = securityEnabled;
     }
 
     @GetMapping("/status")
     public Map<String,Object> status() {
         Integer count = jdbc.queryForObject("SELECT count(*) FROM aic_users", Integer.class);
-        return Map.of("setupRequired", count == null || count == 0, "mfaRequired", mfaRequired);
+        return Map.of("setupRequired", count == null || count == 0, "mfaRequired", mfaRequired, "authenticationEnabled", securityEnabled);
     }
 
     @PostMapping("/setup")
