@@ -162,22 +162,11 @@ public class WalletController {
         var tx = rows.getFirst();
         if (!String.valueOf(wallets.getFirst().get("wallet_address")).equalsIgnoreCase(String.valueOf(tx.get("to_address"))))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only incoming transfers to the verified wallet can be recognized");
-        if ("INCOME_RECORDED".equals(tx.get("status"))) return jdbc.queryForMap("SELECT * FROM aic_income_records WHERE source_name='METAMASK' AND external_reference=?", tx.get("chain_id") + ":" + tx.get("tx_hash") + ":" + tx.get("log_index"));
-        if (!"DETECTED".equals(tx.get("status"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "Transaction is not eligible for income recognition");
-        String externalReference = tx.get("chain_id") + ":" + tx.get("tx_hash") + ":" + tx.get("log_index");
-        String providerReference = tx.get("chain_id") + ":" + tx.get("tx_hash") + ":" + tx.get("log_index");
-        String idempotencyKey = "wallet:" + externalReference;
-        String hash = sha256(externalReference + "|" + tx.get("amount") + "|" + tx.get("asset_symbol"));
-        UUID incomeId = UUID.randomUUID();
-        jdbc.update("INSERT INTO aic_income_records(id,source_name,description,amount,currency,status,external_reference,received_at) VALUES (?,'METAMASK',?,?,?,?,?,now())",
-            incomeId, "Incoming on-chain transfer from " + tx.get("from_address"), tx.get("amount"), tx.get("asset_symbol"), "RECEIVED", externalReference);
-        UUID paymentId = UUID.randomUUID();
-        jdbc.update("INSERT INTO aic_payment_records(id,provider,provider_reference,idempotency_key,request_hash,amount,currency,status,income_record_id,received_at,created_by) VALUES (?,'METAMASK',?,?,?,?,?,'RECEIVED',?,now(),?)",
-            paymentId, providerReference, idempotencyKey, hash, tx.get("amount"), tx.get("asset_symbol"), incomeId, auth.getName());
-        jdbc.update("UPDATE aic_blockchain_transactions SET status='INCOME_RECORDED' WHERE id=?", transactionId);
-        audit.record(auth.getName(), "METAMASK_INCOME_RECOGNIZED", "INCOME", incomeId,
-            Map.of("transactionId", transactionId.toString(), "txHash", String.valueOf(tx.get("tx_hash")), "amount", String.valueOf(tx.get("amount")), "asset", String.valueOf(tx.get("asset_symbol"))));
-        return jdbc.queryForMap("SELECT * FROM aic_income_records WHERE id=?", incomeId);
+        // Phase 0 has no activated connector producing verifiable expected blockchain payments.
+        // Do not treat arbitrary incoming deposits (including owner's funds) as business income.
+        return Map.of("id",transactionId,"attributionStatus",tx.get("attribution_status"),
+            "incomeRecorded",false,"reason","No verified expected payment match");
+
     }
 
     private String sha256(String value) {

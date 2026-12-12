@@ -58,6 +58,8 @@ public class FinanceController {
         String status = request.status().toUpperCase();
         if (!java.util.Set.of("ESTIMATED","EARNED_UNCONFIRMED","CONFIRMED","WITHDRAWAL_REQUESTED","PAID_OUT","RECEIVED","WALLET_RECEIVED","DISPUTED").contains(status))
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Invalid income status");
+        if ("RECEIVED".equals(status) || "WALLET_RECEIVED".equals(status))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Realized income requires an expected, evidenced payment");
         if (request.amount() == null) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "amount is required");
         UUID id = UUID.randomUUID();
         jdbc.update("""

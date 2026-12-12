@@ -210,3 +210,21 @@ code { color: var(--mint); font-size: 9px; }
   .form-grid, .form-grid.three { grid-template-columns: 1fr; }
   .settings-grid { grid-template-columns: 1fr; }
 }
+
+/* Single owner-facing autonomy screen. Legacy components remain outside navigation. */
+.aic-autonomy{max-width:980px;margin:auto;padding:24px 18px 48px;direction:rtl;display:flex;flex-direction:column;gap:16px;min-height:100vh}
+.autonomy-head,.autonomy-stop,.autonomy-actions,.autonomy-log,.autonomy-source summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.autonomy-head h1{margin:0;font-size:38px;line-height:1;color:#76dfb7}
+.autonomy-actions button,.aic-autonomy button{min-height:44px;padding:10px 16px;border-radius:9px}
+.autonomy-panel{border:1px solid #35463f;background:#16221f;color:#eef7f2;border-radius:14px;padding:20px}
+.autonomy-panel h2{font-size:20px;margin:0 0 12px}
+.autonomy-panel small,.autonomy-panel p{color:#c2d2ca}
+.autonomy-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.autonomy-money{font-size:32px;display:block;text-align:right;color:#76dfb7;margin:12px 0}
+.autonomy-source{border-top:1px solid #35463f;padding:13px 0;overflow-wrap:anywhere}
+.autonomy-source summary{cursor:pointer;list-style:none}
+.autonomy-source summary b{color:#ffbf89;font-size:13px}
+.autonomy-source a{display:inline-block;margin:4px 0 4px 10px;color:#8ce5d5;font-size:12px}
+.autonomy-log{border-top:1px solid #35463f;padding:10px 0;font-size:13px}
+.autonomy-count{background:#35463f;border-radius:6px;padding:3px 8px;font-size:12px}
+@media(max-width:600px){.autonomy-grid{grid-template-columns:1fr}.aic-autonomy{padding:16px 12px}.autonomy-panel{padding:16px}.autonomy-money{font-size:28px}.autonomy-stop button{width:100%}}

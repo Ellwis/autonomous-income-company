@@ -30,7 +30,7 @@ public class SecurityConfig {
         }
 
         http.authorizeHttpRequests(auth -> auth
-                .requestMatchers("/actuator/health/**", "/api/v1/auth/status", "/api/v1/auth/login", "/api/v1/auth/setup").permitAll()
+                .requestMatchers("/internal/llm/**", "/actuator/health/**", "/api/v1/auth/status", "/api/v1/auth/login", "/api/v1/auth/setup").permitAll()
                 .anyRequest().authenticated())
             .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();

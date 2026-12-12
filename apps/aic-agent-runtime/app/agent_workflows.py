@@ -278,7 +278,7 @@ def execute_agent_workflow(message: dict[str, Any]) -> dict[str, Any]:
         "agentKey": message.get("agentKey"),
         "agentVersion": message.get("agentVersion"),
         "workflowKey": workflow_key,
-        "status": "SUCCEEDED",
-        "mode": "deterministic-specialist",
+        "status": "BLOCKED" if workflow_key == "APPROVAL_GATED_EXECUTION" else "SUCCEEDED",
+        "mode": "template-only",
         "result": result,
     }

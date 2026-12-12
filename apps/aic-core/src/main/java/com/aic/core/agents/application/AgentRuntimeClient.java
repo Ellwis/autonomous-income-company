@@ -26,6 +26,11 @@ public class AgentRuntimeClient {
     private final ObjectMapper objectMapper;
     private final String baseUrl;
     private final HttpClient discoveryHttpClient;
+    private final ThreadLocal<String> llmTaskId = new ThreadLocal<>();
+    public <T> T withTaskId(java.util.UUID id, java.util.function.Supplier<T> work) {
+        llmTaskId.set(id.toString());
+        try {return work.get();} finally {llmTaskId.remove();}
+    }
     @Value("${aic.agent-runtime-token:}")
     private String serviceToken;
 
@@ -36,7 +41,7 @@ public class AgentRuntimeClient {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(5));
         requestFactory.setReadTimeout(Duration.ofSeconds(90));
-        this.client = RestClient.builder().baseUrl(this.baseUrl).requestFactory(requestFactory).build();
+        this.client = RestClient.builder().baseUrl(this.baseUrl).requestFactory(requestFactory).defaultRequest(spec -> { if (serviceToken != null && !serviceToken.isBlank()) spec.header("X-AIC-Service-Token", serviceToken); if(llmTaskId.get()!=null) spec.header("X-AIC-Task-Id",llmTaskId.get()); }).build();
         this.objectMapper = objectMapper;
         this.discoveryHttpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
@@ -62,11 +67,7 @@ public class AgentRuntimeClient {
     @SuppressWarnings("unchecked")
     public Map<String, Object> executeAgent(Map<String, Object> message) {
         return client.post().uri("/v1/agents/execute")
-            .headers(headers -> {
-                if (serviceToken != null && !serviceToken.isBlank()) {
-                    headers.set("X-AIC-Service-Token", serviceToken);
-                }
-            })
+
             .body(message).retrieve().body(Map.class);
     }
 
@@ -84,7 +85,8 @@ public class AgentRuntimeClient {
                     query.add("profileSkills=" + encode(String.valueOf(skill)));
                 }
             }
-            query.add("countryCode=" + encode(String.valueOf(payload.getOrDefault("countryCode", "IR"))));
+            query.add("countryCode=" + encode(String.valueOf(payload.getOrDefault("countryCode", ""))));
+            query.add("timezone=" + encode(String.valueOf(payload.getOrDefault("timezone", ""))));
             query.add("minFitScore=" + encode(String.valueOf(payload.getOrDefault("minFitScore", 40))));
             query.add("maxCandidates=" + encode(String.valueOf(payload.getOrDefault("maxCandidates", 30))));
             Object sources = payload.get("sourceKeys");
@@ -92,12 +94,14 @@ public class AgentRuntimeClient {
                 for (Object source : values) query.add("sourceKeys=" + encode(String.valueOf(source)));
             }
             String target = baseUrl + "/v1/scout/discover?" + String.join("&", query);
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(target))
                 .timeout(Duration.ofSeconds(90))
                 .header("Accept", MediaType.APPLICATION_JSON_VALUE)
-                .POST(HttpRequest.BodyPublishers.noBody())
-                .build();
+                .POST(HttpRequest.BodyPublishers.noBody());
+            if (serviceToken != null && !serviceToken.isBlank()) builder.header("X-AIC-Service-Token", serviceToken);
+            if (payload.get("llmTaskId") != null) builder.header("X-AIC-Task-Id", String.valueOf(payload.get("llmTaskId")));
+            HttpRequest request = builder.build();
             HttpResponse<String> response = discoveryHttpClient.send(
                 request, HttpResponse.BodyHandlers.ofString());
 

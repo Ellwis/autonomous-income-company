@@ -47,19 +47,8 @@ public class ExecutionController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Project not found");
         String actionType = request.actionType().toUpperCase();
         String adapterKey = request.adapterKey().toUpperCase();
-        if ("WALLET_NATIVE_TRANSFER".equals(actionType)) {
-            if (!"METAMASK".equals(adapterKey)) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Native transfers must use the MetaMask adapter");
-            requireVerifiedWallet();
-            Map<String,Object> input = request.input() == null ? Map.of() : request.input();
-            String recipient = String.valueOf(input.getOrDefault("toAddress", ""));
-            String amountWei = String.valueOf(input.getOrDefault("amountWei", ""));
-            long chainId = number(input.get("chainId"));
-            if (!recipient.matches("(?i)^0x[0-9a-f]{40}$") || amountWei.isBlank() || !amountWei.matches("[0-9]{1,78}") || new BigInteger(amountWei).signum() <= 0)
-                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "A valid recipient and positive amount in wei are required");
-            Map<String,Object> wallet = requireVerifiedWallet();
-            if (chainId != ((Number) wallet.get("chain_id")).longValue()) throw new ResponseStatusException(HttpStatus.CONFLICT, "Plan chain must match the verified MetaMask wallet network");
-            if (!allowedWalletChainIds.contains(chainId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This EVM chain is not in AIC_WALLET_ALLOWED_CHAIN_IDS");
-        }
+        if ("WALLET_NATIVE_TRANSFER".equals(actionType))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "AIC wallet is watch-only");
         UUID id = UUID.randomUUID();
         String inputJson;
         try { inputJson = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(request.input() == null ? Map.of() : request.input()); }
@@ -103,47 +92,14 @@ public class ExecutionController {
         if ("DRY_RUN_COMPLETED".equals(plan.get("status"))) return plan;
         if (!"APPROVED".equals(plan.get("status"))) throw new ResponseStatusException(HttpStatus.CONFLICT, "Owner approval is required before dry run");
         if (!Boolean.TRUE.equals(plan.get("dry_run"))) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This plan requires an explicit MetaMask transaction, not the dry-run endpoint");
-        Map<String,Object> result = Map.of("adapter", "DRY_RUN", "actionType", plan.get("action_type"), "validated", true,
-            "sideEffectsPerformed", false, "message", "Plan validated. No external account, website, payment or client system was contacted.");
-        jdbc.update("UPDATE aic_execution_plans SET status='DRY_RUN_COMPLETED',result_json=?::jsonb,executed_at=now(),updated_at=now() WHERE id=?",
-            writeJson(result), id);
-        audit.record(auth.getName(), "EXECUTION_DRY_RUN_COMPLETED", "EXECUTION_PLAN", id, result);
-        return jdbc.queryForMap("SELECT * FROM aic_execution_plans WHERE id=?", id);
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "NO_EXECUTABLE_CONNECTOR: no external income connector has passed admission and dry-run testing");
     }
 
 
     @PostMapping("/{id}/submit") @Transactional
     public Map<String,Object> submitWalletTransfer(@PathVariable UUID id, @Valid @RequestBody SubmitRequest request, Authentication auth) {
         requireOwner(auth);
-        if (!walletTransferEnabled) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Native wallet transfers are disabled; set AIC_WALLET_TRANSFER_ENABLED=true after testnet validation");
-        if (!request.txHash().matches("(?i)^0x[0-9a-f]{64}$")) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Invalid transaction hash");
-        var rows = jdbc.queryForList("SELECT * FROM aic_execution_plans WHERE id=? FOR UPDATE", id);
-        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Execution plan not found");
-        var plan = rows.getFirst();
-        if ("SUBMITTED".equals(plan.get("status")) || "CONFIRMED".equals(plan.get("status"))) {
-            if (request.txHash().equalsIgnoreCase(String.valueOf(plan.get("tx_hash")))) return plan;
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "A different transaction is already linked to this plan");
-        }
-        if (!"APPROVED".equals(plan.get("status")) || !"WALLET_NATIVE_TRANSFER".equals(plan.get("action_type")) || !"METAMASK".equals(plan.get("adapter_key")))
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "An approved MetaMask native-transfer plan is required");
-        Map<String,Object> wallet = requireVerifiedWallet();
-        Map<String,Object> input = readInput(id);
-        String from = String.valueOf(wallet.get("wallet_address"));
-        String to = String.valueOf(input.get("toAddress"));
-        BigInteger amountWei = new BigInteger(String.valueOf(input.get("amountWei")));
-        long chainId = number(input.get("chainId"));
-        if (chainId != ((Number) wallet.get("chain_id")).longValue() || !allowedWalletChainIds.contains(chainId))
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Wallet network is no longer allowed for this transfer plan");
-        if (!to.matches("(?i)^0x[0-9a-f]{40}$") || amountWei.signum() <= 0)
-            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY, "Approved transfer plan contains invalid recipient or amount");
-        Map<String,Object> verification;
-        try { verification = indexer.verifyNativeTransfer(request.txHash(), from, to, amountWei, chainId); }
-        catch (IllegalStateException ex) { verification = Map.of("verified", false, "status", "RPC_VERIFICATION_PENDING"); }
-        boolean verified = Boolean.TRUE.equals(verification.get("verified"));
-        jdbc.update("UPDATE aic_execution_plans SET status='SUBMITTED',side_effects_performed=TRUE,tx_hash=?,chain_id=?,from_address=?,to_address=?,value_wei=?,submitted_at=now(),executed_at=now(),updated_at=now(),result_json=?::jsonb WHERE id=?",
-            request.txHash(), chainId, from, to, amountWei, writeJson(Map.of("adapter","METAMASK","txHash",request.txHash(),"status",verified ? "SUBMITTED" : "PENDING_RPC_VERIFICATION","ownerConfirmedInWallet",true,"rpcVerified",verified)), id);
-        audit.record(auth.getName(), "WALLET_TRANSFER_SUBMITTED", "EXECUTION_PLAN", id, Map.of("txHash", request.txHash(), "chainId", chainId));
-        return jdbc.queryForMap("SELECT * FROM aic_execution_plans WHERE id=?", id);
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "AIC wallet is watch-only");
     }
 
     @PostMapping("/{id}/confirm") @Transactional

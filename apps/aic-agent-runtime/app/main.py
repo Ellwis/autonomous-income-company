@@ -10,7 +10,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from langgraph.graph import END, START, StateGraph
 
-from app.llm import call_model as _call_model
+from app.llm import call_model as _call_model, get_last_error, begin_task, end_task
 from app.scout import discover_opportunities
 from app.agent_workflows import execute_agent_workflow
 
@@ -31,6 +31,7 @@ class ProjectState(TypedDict, total=False):
     normalized: dict[str, Any]
     analysis: dict[str, Any]
     proposal: str
+    proposalError: str | None
     operation: str
 
 
@@ -102,6 +103,12 @@ def analyze_node(state: ProjectState) -> ProjectState:
     else:
         analysis = _deterministic_analysis(complexity, all_skills, risk_items)
 
+    if analysis.get("provider") != "llm" and get_last_error() not in (None, "LLM_NOT_CONFIGURED"):
+        analysis["provider"] = "deterministic-fallback"
+        analysis["llmError"] = get_last_error()
+    elif model_text and analysis.get("provider") != "llm":
+        analysis["provider"] = "deterministic-fallback"
+        analysis["llmError"] = "LLM_INVALID_JSON"
     analysis["riskItems"] = risk_items
     analysis["budget"] = {
         "currency": item.get("currency", "USD"),
@@ -150,7 +157,7 @@ def proposal_node(state: ProjectState) -> ProjectState:
             "برای اعلام مبلغ قطعی لطفاً معیارهای پذیرش، زمان تحویل، وضعیت سرور/دسترسی‌ها و موارد خارج از محدوده را مشخص کنید.\n\n"
             "با احترام"
         )
-    return {**state, "proposal": proposal}
+    return {**state, "proposal": proposal, "proposalError": get_last_error() if not model_text else None}
 
 
 builder = StateGraph(ProjectState)
@@ -174,6 +181,12 @@ def analyze_project(payload: ProjectInput, operation: str | None = None) -> dict
         "operation": operation or payload.operation,
     })
     response: dict[str, Any] = {"analysis": result["analysis"], "mode": "live" if result["analysis"].get("provider") == "llm" else "demo"}
+    if result["analysis"].get("llmError"):
+        response["mode"] = "error"
+        response["llmError"] = result["analysis"]["llmError"]
+    if result.get("proposalError") not in (None, "LLM_NOT_CONFIGURED"):
+        response["mode"] = "error"
+        response["llmError"] = result["proposalError"]
     if "proposal" in result:
         response["proposal"] = result["proposal"]
     return response
@@ -184,6 +197,31 @@ app = FastAPI(
     version="0.2.0",
     description="Policy-bounded LangGraph workflows for project qualification and proposal drafting.",
 )
+
+
+@app.middleware("http")
+async def request_scope(request: Request, call_next):
+    from fastapi.responses import JSONResponse
+    import hmac
+    if request.url.path != "/health" and os.getenv("AIC_AGENT_RUNTIME_AUTH_ENABLED", "false").lower() == "true":
+        expected = os.getenv("AIC_AGENT_RUNTIME_TOKEN", "").strip()
+        if not expected:
+            return JSONResponse({"detail": "Runtime authentication not configured"}, status_code=503)
+        if not hmac.compare_digest(expected, request.headers.get("X-AIC-Service-Token", "")):
+            return JSONResponse({"detail": "Invalid Core service identity"}, status_code=401)
+    from uuid import UUID
+    task_id = None
+    expected = os.getenv("AIC_AGENT_RUNTIME_TOKEN", "").strip()
+    if expected and hmac.compare_digest(expected, request.headers.get("X-AIC-Service-Token", "")):
+        try:
+            task_id = str(UUID(request.headers.get("X-AIC-Task-Id", "")))
+        except ValueError:
+            pass
+    token = begin_task(task_id)
+    try:
+        return await call_next(request)
+    finally:
+        end_task(token)
 
 
 @app.get("/health", tags=["operations"])
@@ -209,7 +247,8 @@ async def proposal_endpoint(payload: ProjectInput) -> dict[str, Any]:
 
 class ScoutRequest(BaseModel):
     profileSkills: list[str] = Field(default_factory=list, max_length=40)
-    countryCode: str = Field(default="IR", min_length=2, max_length=2, pattern="^[A-Z]{2}$")
+    countryCode: str = Field(default_factory=lambda: os.getenv("OWNER_COUNTRY", os.getenv("AIC_SCOUT_COUNTRY_CODE", "")), max_length=2, pattern="^$|^[A-Z]{2}$")
+    timezone: str = Field(default_factory=lambda: os.getenv("AIC_TIMEZONE", ""), max_length=80)
     minFitScore: int = Field(default=40, ge=0, le=100)
     maxCandidates: int = Field(default=30, ge=1, le=100)
     sourceKeys: list[str] = Field(default_factory=list, max_length=10)
@@ -223,7 +262,8 @@ async def scout_endpoint(request: Request) -> dict[str, Any]:
     else:
         payload = ScoutRequest.model_validate({
             "profileSkills": request.query_params.getlist("profileSkills"),
-            "countryCode": request.query_params.get("countryCode", "IR"),
+            "countryCode": request.query_params.get("countryCode", os.getenv("OWNER_COUNTRY", os.getenv("AIC_SCOUT_COUNTRY_CODE", ""))),
+            "timezone": request.query_params.get("timezone", os.getenv("AIC_TIMEZONE", "")),
             "minFitScore": request.query_params.get("minFitScore", 40),
             "maxCandidates": request.query_params.get("maxCandidates", 30),
             "sourceKeys": request.query_params.getlist("sourceKeys"),
@@ -231,6 +271,7 @@ async def scout_endpoint(request: Request) -> dict[str, Any]:
     result = discover_opportunities(
         profile_skills=payload.profileSkills or None,
         country_code=payload.countryCode,
+        timezone_name=payload.timezone,
         min_fit_score=payload.minFitScore,
         max_candidates=payload.maxCandidates,
         enabled_sources=payload.sourceKeys if payload.sourceKeys else None,
@@ -245,7 +286,7 @@ class OpportunityResearchRequest(BaseModel):
     description: str = Field(min_length=20, max_length=8000)
     sourceName: str = Field(default="", max_length=80)
     sourceUrl: str = Field(default="", max_length=2000)
-    countryCode: str = Field(default="IR", min_length=2, max_length=2, pattern="^[A-Z]{2}$")
+    countryCode: str = Field(default_factory=lambda: os.getenv("OWNER_COUNTRY", ""), max_length=2, pattern="^$|^[A-Z]{2}$")
 
 
 @app.post("/v1/research/opportunity")
@@ -313,6 +354,7 @@ async def research_opportunity(payload: OpportunityResearchRequest) -> dict[str,
         "findings": results,
         "synthesis": synthesis[:12000] if synthesis else None,
         "synthesisMode": "LLM" if synthesis else "SOURCES_ONLY",
+        "llmError": get_last_error() if not synthesis else None,
         "verificationStatus": "UNVERIFIED", "ownerReviewRequired": True,
     }
 

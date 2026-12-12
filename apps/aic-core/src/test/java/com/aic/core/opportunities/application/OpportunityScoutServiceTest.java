@@ -36,7 +36,7 @@ class OpportunityScoutServiceTest {
         notifications = mock(NotificationService.class);
         scout = new OpportunityScoutService(
             jdbc, runtime, audit, notifications, new ObjectMapper(),
-            true, 21_600_000, 45, 40, "IR", "Java,Spring Boot,React"
+            true, 21_600_000, 45, 40, "IR", "UTC", "Java,Spring Boot,React"
         );
         when(jdbc.update(contains("INSERT INTO aic_scout_runs"), any(Object[].class))).thenReturn(1);
         when(jdbc.queryForList(contains("SELECT source_key FROM aic_opportunity_sources"), eq(String.class)))
@@ -82,9 +82,10 @@ class OpportunityScoutServiceTest {
 
         assertThat(result.get("status")).isEqualTo("COMPLETED");
         verify(jdbc).update(contains("INSERT INTO aic_opportunities"), any(Object[].class));
-        verify(runtime).discover(argThat(payload -> List.of("REMOTIVE").equals(payload.get("sourceKeys"))));
+        verify(runtime).discover(argThat(payload -> List.of("REMOTIVE").equals(payload.get("sourceKeys"))
+            && "IR".equals(payload.get("countryCode")) && "UTC".equals(payload.get("timezone"))));
         verify(audit).record(any(), contains("SCOUT_RUN_COMPLETED"), contains("SCOUT_RUN"), any(), anyMap());
-        verify(notifications).notifyOwner(contains("AIC found 1"), any());
+        verify(notifications, org.mockito.Mockito.never()).notifyOwner(any(), any());
     }
 
     @Test

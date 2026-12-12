@@ -41,6 +41,7 @@ public class OpportunityScoutService {
     private final int minFitScore;
     private final int maxCandidates;
     private final String countryCode;
+    private final String timezone;
     private final List<String> profileSkills;
 
     public OpportunityScoutService(
@@ -53,7 +54,8 @@ public class OpportunityScoutService {
             @Value("${aic.scout.interval-ms:21600000}") int intervalMs,
             @Value("${aic.scout.min-fit-score:45}") int minFitScore,
             @Value("${aic.scout.max-candidates:40}") int maxCandidates,
-            @Value("${aic.scout.country-code:IR}") String countryCode,
+            @Value("${aic.scout.country-code:}") String countryCode,
+            @Value("${aic.timezone:UTC}") String timezone,
             @Value("${aic.scout.profile-skills:Java,Spring Boot,React,Next.js,TypeScript,Node.js,NestJS,SQL,PostgreSQL,Oracle,Docker,WordPress,WooCommerce,Automation,API Integration,Blockchain,Web3,Solidity}") String skills) {
         this.jdbc = jdbc;
         this.runtime = runtime;
@@ -64,8 +66,9 @@ public class OpportunityScoutService {
         this.intervalMs = Math.max(60_000, intervalMs);
         this.minFitScore = Math.max(0, Math.min(100, minFitScore));
         this.maxCandidates = Math.max(1, Math.min(100, maxCandidates));
-        String normalizedCountry = countryCode == null ? "IR" : countryCode.trim().toUpperCase();
-        this.countryCode = normalizedCountry.matches("[A-Z]{2}") ? normalizedCountry : "IR";
+        String normalizedCountry = countryCode == null ? "" : countryCode.trim().toUpperCase();
+        this.countryCode = normalizedCountry.matches("[A-Z]{2}") ? normalizedCountry : "";
+        this.timezone = timezone == null ? "" : timezone.trim();
         this.profileSkills = List.of(skills.split(",")).stream()
             .map(String::trim).filter(value -> !value.isBlank()).distinct().limit(40).toList();
     }
@@ -101,8 +104,10 @@ public class OpportunityScoutService {
             List<String> approvedSources = jdbc.queryForList("SELECT source_key FROM aic_opportunity_sources WHERE enabled=TRUE AND terms_review_status='APPROVED' ORDER BY source_key", String.class);
             if (approvedSources.isEmpty()) throw new IllegalStateException("No opportunity source is enabled with approved terms");
             Map<String, Object> response = runtime.discover(Map.of(
+                "llmTaskId", runId.toString(),
                 "profileSkills", profileSkills,
                 "countryCode", countryCode,
+                "timezone", timezone,
                 "minFitScore", minFitScore,
                 "maxCandidates", maxCandidates,
                 "sourceKeys", approvedSources
@@ -127,6 +132,7 @@ public class OpportunityScoutService {
             String mode = switch (String.valueOf(response.get("mode")).toLowerCase()) {
                 case "live" -> "LIVE";
                 case "mixed" -> "MIXED";
+                case "error" -> "ERROR";
                 default -> "DEMO";
             };
             String status = normalizeRunStatus(response.get("status"), sourceStats);
@@ -135,6 +141,13 @@ public class OpportunityScoutService {
             int seen = intValue(response.get("candidatesSeen"), candidates.size());
             int duplicateCount = intValue(response.get("duplicatesRemoved"), 0) + duplicateInDatabase;
             int rejected = intValue(response.get("rejected"), 0);
+            Map<String, Object> runDetails = new LinkedHashMap<>(sourceStats);
+            if (response.get("llm") instanceof Map<?, ?>) runDetails.put("LLM", objectMap(response.get("llm")));
+            runDetails.put("SCOUT", Map.of(
+                "candidatesTruncated", intValue(response.get("candidatesTruncated"), 0),
+                "ownerCountryCode", response.get("ownerCountryCode") == null ? "" : response.get("ownerCountryCode"),
+                "ownerTimezone", response.get("ownerTimezone") == null ? "" : response.get("ownerTimezone")
+            ));
 
             jdbc.update("""
                 UPDATE aic_scout_runs
@@ -142,14 +155,15 @@ public class OpportunityScoutService {
                     candidates_seen=?, candidates_new=?, candidates_duplicate=?,
                     candidates_rejected=?, completed_at=now()
                 WHERE id=?
-                """, status, mode, json(sourceStats), errorSummary, seen, inserted,
+                """, status, mode, json(runDetails), errorSummary, seen, inserted,
                 duplicateCount, rejected, runId);
 
             audit.record(safeActor(triggeredBy), "SCOUT_RUN_" + status, "SCOUT_RUN", runId,
                 Map.of("mode", mode, "candidatesSeen", seen, "newCandidates", inserted,
-                    "duplicates", duplicateCount, "rejected", rejected));
+                    "duplicates", duplicateCount, "rejected", rejected,
+                    "candidatesTruncated", intValue(response.get("candidatesTruncated"), 0)));
 
-            if (inserted > 0) notifyNewOpportunities(runId, inserted);
+            // Job feed discovery is report-only. No outreach or new-lead alerts.
             log.info("Scout run {} finished: status={}, mode={}, new={}, duplicates={}, rejected={}",
                 runId, status, mode, inserted, duplicateCount, rejected);
         } catch (Exception ex) {
@@ -170,6 +184,7 @@ public class OpportunityScoutService {
         response.put("nextRunIntervalHours", intervalMs / 3_600_000.0);
         response.put("profileSkills", profileSkills);
         response.put("countryCode", countryCode);
+        response.put("timezone", timezone);
         response.put("sources", jdbc.queryForList("SELECT source_key,display_name,enabled,terms_review_status,last_scan_at,last_scan_status FROM aic_opportunity_sources ORDER BY source_key"));
         response.put("latestRun", jdbc.queryForList(
             "SELECT * FROM aic_scout_runs ORDER BY started_at DESC LIMIT 1"
@@ -224,7 +239,7 @@ public class OpportunityScoutService {
             title, description, sourceName, sourceUrl, category, sourceKey, publishedAt,
             String.valueOf(analysis.getOrDefault("summary", "AI screening completed; owner review required.")),
             json(metadata), company, location, employmentType, salary, remote,
-            normalizeEligibility(analysis.get("countryEligibility")),
+            ("INELIGIBLE".equals(normalizeEligibility(analysis.get("countryEligibility"))) ? "INELIGIBLE" : normalizeEligibility(sourceMetadata.get("countryEligibility"))),
             fitScore, riskScore, estimatedHours, json(analysis));
     }
 

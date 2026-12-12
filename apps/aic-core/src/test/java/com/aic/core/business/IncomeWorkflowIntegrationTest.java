@@ -58,10 +58,10 @@ class IncomeWorkflowIntegrationTest {
         mvc.perform(post("/api/v1/execution-plans").contentType(MediaType.APPLICATION_JSON).content(conflictingPayload)).andExpect(status().isConflict());
         mvc.perform(post("/api/v1/execution-plans/{id}/run",id)).andExpect(status().isConflict());
         mvc.perform(post("/api/v1/execution-plans/{id}/approve",id).contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"Approved for a non-side-effecting dry run only.\"}")).andExpect(status().isOk());
-        mvc.perform(post("/api/v1/execution-plans/{id}/run",id)).andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT status FROM aic_execution_plans WHERE id=?",String.class,id)).isEqualTo("DRY_RUN_COMPLETED");
+        mvc.perform(post("/api/v1/execution-plans/{id}/run",id)).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT status FROM aic_execution_plans WHERE id=?",String.class,id)).isEqualTo("APPROVED");
         assertThat(jdbc.queryForObject("SELECT side_effects_performed FROM aic_execution_plans WHERE id=?",Boolean.class,id)).isFalse();
-        mvc.perform(post("/api/v1/execution-plans/{id}/run",id)).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/execution-plans/{id}/run",id)).andExpect(status().isConflict());
     }
     @Test @WithMockUser(username="owner@aic.test",roles="OWNER")
     void paymentIsNotRealizedIncomeUntilEvidenceBackedReceive() throws Exception {
@@ -130,35 +130,25 @@ class IncomeWorkflowIntegrationTest {
     }
 
     @Test @WithMockUser(username="owner@aic.test",roles="OWNER")
-    void walletTransferPlanCannotBeCreatedWithoutVerifiedMetaMaskWallet() throws Exception {
+    void walletTransferPlansAreAlwaysBlocked() throws Exception {
         UUID projectId=UUID.randomUUID();
         jdbc.update("INSERT INTO aic_projects(id,client_name,title,description,contract_amount,currency,status) VALUES (?,'Test Client','Test Project','Project for wallet transfer approval.',100,'USD','ACTIVE')",projectId);
         String payload=mapper.writeValueAsString(Map.of("projectId",projectId,"actionType","WALLET_NATIVE_TRANSFER","adapterKey","METAMASK",
             "input",Map.of("toAddress","0x1111111111111111111111111111111111111111","amountWei","100000000000000000","chainId",11155111),"idempotencyKey","wallet-plan-test-"+UUID.randomUUID()));
-        mvc.perform(post("/api/v1/execution-plans").contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isConflict());
-        jdbc.update("INSERT INTO aic_wallet_config(id,wallet_address,chain_id,network_name,native_symbol,ownership_verified_at,wallet_provider) VALUES (1,'0x1111111111111111111111111111111111111111',11155111,'Sepolia','ETH',now(),'METAMASK') ON CONFLICT(id) DO UPDATE SET wallet_address=EXCLUDED.wallet_address,chain_id=EXCLUDED.chain_id,ownership_verified_at=now(),wallet_provider='METAMASK'");
-        String approvedPayload=mapper.writeValueAsString(Map.of("projectId",projectId,"actionType","WALLET_NATIVE_TRANSFER","adapterKey","METAMASK",
-            "input",Map.of("toAddress","0x2222222222222222222222222222222222222222","amountWei","100000000000000000","chainId",11155111),"idempotencyKey","wallet-approved-"+UUID.randomUUID()));
-        MvcResult created=mvc.perform(post("/api/v1/execution-plans").contentType(MediaType.APPLICATION_JSON).content(approvedPayload)).andExpect(status().isCreated()).andReturn();
-        UUID planId=UUID.fromString(mapper.readTree(created.getResponse().getContentAsString()).get("id").asText());
-        assertThat(jdbc.queryForObject("SELECT dry_run FROM aic_execution_plans WHERE id=?",Boolean.class,planId)).isFalse();
-        mvc.perform(post("/api/v1/execution-plans/{id}/approve",planId).contentType(MediaType.APPLICATION_JSON).content("{\"note\":\"Approved for this exact native transfer; MetaMask confirmation remains required.\"}")).andExpect(status().isOk());
-        mvc.perform(post("/api/v1/execution-plans/{id}/run",planId)).andExpect(status().isForbidden());
-        mvc.perform(post("/api/v1/execution-plans/{id}/submit",planId).contentType(MediaType.APPLICATION_JSON)
-            .content("{\"txHash\":\"0x"+"a".repeat(64)+"\"}")).andExpect(status().isForbidden());
-        assertThat(jdbc.queryForObject("SELECT status FROM aic_execution_plans WHERE id=?",String.class,planId)).isEqualTo("APPROVED");
-        assertThat(jdbc.queryForObject("SELECT side_effects_performed FROM aic_execution_plans WHERE id=?",Boolean.class,planId)).isFalse();
+        mvc.perform(post("/api/v1/execution-plans").contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isForbidden());
+
     }
 
     @Test @WithMockUser(username="owner@aic.test",roles="OWNER")
-    void incomingMetaMaskTransactionCanBeRecognizedAsRealizedIncomeOnlyOnce() throws Exception {
+    void incomingMetaMaskTransactionWithoutExpectedPaymentStaysUnattributed() throws Exception {
         UUID txId=UUID.randomUUID();
         jdbc.update("INSERT INTO aic_wallet_config(id,wallet_address,chain_id,network_name,native_symbol,ownership_verified_at,wallet_provider) VALUES (1,'0x1111111111111111111111111111111111111111',11155111,'Sepolia','ETH',now(),'METAMASK') ON CONFLICT(id) DO UPDATE SET wallet_address=EXCLUDED.wallet_address,chain_id=EXCLUDED.chain_id,ownership_verified_at=now(),wallet_provider='METAMASK'");
         jdbc.update("INSERT INTO aic_blockchain_transactions(id,chain_id,tx_hash,log_index,from_address,to_address,asset_symbol,amount,block_number,status) VALUES (?,11155111,'0x"+"a".repeat(64)+"',0,'0x2222222222222222222222222222222222222222','0x1111111111111111111111111111111111111111','ETH',0.25,100,'DETECTED')",txId);
         mvc.perform(post("/api/v1/wallet/transactions/{id}/recognize-income",txId).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isOk());
         mvc.perform(post("/api/v1/wallet/transactions/{id}/recognize-income",txId).contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isOk());
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM aic_income_records WHERE source_name='METAMASK'",Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT status FROM aic_blockchain_transactions WHERE id=?",String.class,txId)).isEqualTo("INCOME_RECORDED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM aic_income_records WHERE source_name='METAMASK'",Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM aic_blockchain_transactions WHERE id=?",String.class,txId)).isEqualTo("DETECTED");
+        assertThat(jdbc.queryForObject("SELECT attribution_status FROM aic_blockchain_transactions WHERE id=?",String.class,txId)).isEqualTo("UNATTRIBUTED");
     }
 
     @Test @WithMockUser(username="owner@aic.test",roles="OWNER")

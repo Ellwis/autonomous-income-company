@@ -82,14 +82,16 @@ public class AgentTaskWorker {
                 String type = String.valueOf(task.get("task_type"));
                 Map<String, Object> input = mapper.readValue(
                     String.valueOf(task.get("input_json")), new TypeReference<>() {});
-                Map<String, Object> result = switch (type) {
+                Map<String, Object> result = runtime.withTaskId(id, () -> switch (type) {
                     case "ANALYZE_OPPORTUNITY" -> runtime.analyze(input);
                     case "DRAFT_PROPOSAL" -> runtime.draftProposal(input);
                     case "PLAN_MISSION" -> runtime.plan(input);
                     case "EXECUTE_AGENT" -> runtime.executeAgent(input);
                     default -> throw new IllegalArgumentException("Unsupported task type: " + type);
-                };
+                });
 
+                if ("BLOCKED".equals(result.get("status"))) throw new IllegalArgumentException("NO_EXECUTABLE_CONNECTOR: template cannot execute income work");
+                if ("error".equals(result.get("mode"))) throw new IllegalStateException("LLM_FAILED: "+result.getOrDefault("llmError","UNKNOWN"));
                 heartbeat.cancel(false);
                 int maxTokens = ((Number) task.get("max_tokens_per_execution")).intValue();
                 String serializedResult = mapper.writeValueAsString(result);

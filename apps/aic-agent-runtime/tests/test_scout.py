@@ -182,11 +182,10 @@ def test_partial_llm_batch_is_explicitly_marked_mixed(monkeypatch):
             max_candidates=20,
         )
 
-    assert result["mode"] == "mixed"
-    remotive = next(candidate for candidate in result["candidates"] if candidate["sourceName"] == "REMOTIVE")
-    arbeitnow = next(candidate for candidate in result["candidates"] if candidate["sourceName"] == "ARBEITNOW")
-    assert remotive["analysis"]["provider"] == "llm"
-    assert arbeitnow["analysis"]["provider"] == "deterministic-demo"
+    assert result["mode"] == "error"
+    assert result["llm"]["status"] == "ERROR"
+    assert result["llm"]["batchesFailed"] == 1
+    assert all(candidate["analysis"]["provider"] == "deterministic-fallback" for candidate in result["candidates"])
 
 
 def test_scout_endpoint_exposes_discovery_without_enabling_execution(monkeypatch):
@@ -439,6 +438,7 @@ def test_scout_collects_himalayas_and_remoteok_with_required_attribution(monkeyp
             min_fit_score=30,
             max_candidates=20,
             enabled_sources=["HIMALAYAS", "REMOTEOK"],
+            country_code="IR",
         )
 
     assert {item["sourceName"] for item in result["candidates"]} == {"HIMALAYAS", "REMOTEOK"}
@@ -446,5 +446,135 @@ def test_scout_collects_himalayas_and_remoteok_with_required_attribution(monkeyp
         assert item["metadata"]["attributionRequired"] is True
         assert item["metadata"]["applicationLink"].startswith("https://")
     himalayas = next(item for item in result["candidates"] if item["sourceName"] == "HIMALAYAS")
-    assert himalayas["metadata"]["countryEligibility"] == "ELIGIBLE"
+    assert himalayas["metadata"]["countryEligibility"] == "UNKNOWN"
     assert himalayas["publishedAt"] is not None
+
+
+def test_himalayas_uses_configured_country_and_timezone_and_requires_explicit_eligibility(monkeypatch):
+    from app.scout import _collect_himalayas
+
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(dict(request.url.params))
+        return httpx.Response(200, json={"jobs": [{
+            "guid": "https://himalayas.app/companies/example/jobs/automation-api-engineer",
+            "applicationLink": "https://himalayas.app/companies/example/jobs/automation-api-engineer",
+            "title": "Java Spring Boot Developer",
+            "companyName": "Example Systems",
+            "description": "Build Java Spring Boot APIs and automate REST integrations for business systems.",
+            "locationRestrictions": [],
+            "timezoneRestrictions": [],
+            "expiryDate": 1799700000,
+            "pubDate": "2026-12-11T10:00:00Z",
+            "employmentType": "Contract",
+        }]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        candidates, _ = _collect_himalayas(client, ["Java", "Spring Boot"], "IR", "Asia/Tehran")
+
+    assert captured["country"] == "IR"
+    assert captured["timezone"] == "Asia/Tehran"
+    assert candidates[0]["metadata"]["countryEligibility"] == "UNKNOWN"
+
+
+def test_himalayas_marks_eligible_only_when_country_or_timezone_is_explicitly_included():
+    from app.scout import _himalayas_eligibility
+
+    assert _himalayas_eligibility(["IR"], [], "IR", "Asia/Tehran") == "ELIGIBLE"
+    assert _himalayas_eligibility(["Iran"], [], "IR", "Asia/Tehran") == "ELIGIBLE"
+    assert _himalayas_eligibility(["Worldwide"], [], "IR", "Asia/Tehran") == "UNKNOWN"
+    assert _himalayas_eligibility([], ["Asia/Tehran"], "IR", "Asia/Tehran") == "UNKNOWN"
+    assert _himalayas_eligibility(["US"], [], "IR", "Asia/Tehran") == "INELIGIBLE"
+    assert _himalayas_eligibility([], [], "IR", "Asia/Tehran") == "UNKNOWN"
+
+
+def test_llm_assessment_batches_are_limited_to_ten_and_validate_all_keys(monkeypatch):
+    import json
+    from app.scout import _llm_assessments
+
+    calls = []
+    candidates = [{"sourceKey": f"REMOTIVE:{index}", "title": "API Integration Engineer",
+                   "company": "Example", "description": "Build API integrations and automation workflows.",
+                   "metadata": {"location": "Remote", "employmentType": "Contract", "salary": "Unknown"},
+                   "matchedSkills": ["API Integration"]} for index in range(21)]
+
+    def model(_system, user_prompt):
+        payload = json.loads(user_prompt)
+        keys = [item["sourceKey"] for item in payload["listings"]]
+        calls.append(keys)
+        return json.dumps({"candidates": [{
+            "sourceKey": key, "fitScore": 80, "riskScore": 10, "estimatedHours": 20,
+            "summary": "Good fit", "matchedSkills": ["API Integration"], "redFlags": [],
+            "countryEligibility": "UNKNOWN", "recommended": True,
+        } for key in keys]})
+
+    monkeypatch.setattr("app.scout._call_model", model)
+    results, report = _llm_assessments(candidates, ["API Integration"], "IR", "Asia/Tehran")
+
+    assert [len(batch) for batch in calls] == [10, 10, 1]
+    assert len(results) == 21
+    assert report["status"] == "OK"
+    assert report["batchesSucceeded"] == 3
+
+
+def test_scout_scores_before_truncating_and_keeps_highest_scored_candidate(monkeypatch):
+    import json
+
+    first = {"sourceKey": "REMOTIVE:low", "sourceName": "REMOTIVE", "title": "API Integration Engineer",
+             "description": "Build API integrations and automation workflows.", "sourceUrl": "https://remotive.com/remote-jobs/low",
+             "company": "Example", "matchedSkills": ["API Integration"], "metadata": {"location": "Remote"}}
+    second = {**first, "sourceKey": "REMOTIVE:high", "title": "Senior Automation API Engineer",
+              "sourceUrl": "https://remotive.com/remote-jobs/high"}
+
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_DEFAULT_MODEL", "test-model")
+    monkeypatch.setattr("app.scout._collect_remotive", lambda *_args: ([first, second], {"status": "OK", "fetched": 2, "matched": 2}))
+    monkeypatch.setattr("app.scout._call_model", lambda _system, prompt: json.dumps({"candidates": [
+        {"sourceKey": key, "fitScore": score, "riskScore": 5, "estimatedHours": 10,
+         "summary": "Good fit", "matchedSkills": ["API Integration"], "redFlags": [],
+         "countryEligibility": "UNKNOWN", "recommended": True}
+        for key, score in [("REMOTIVE:low", 45), ("REMOTIVE:high", 95)]
+    ]}))
+
+    result = discover_opportunities(client=httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"jobs": []}))),
+                                    profile_skills=["API Integration"], max_candidates=1, enabled_sources=["REMOTIVE"])
+
+    assert [item["sourceKey"] for item in result["candidates"]] == ["REMOTIVE:high"]
+    assert result["candidatesSeen"] == 2
+    assert result["candidatesTruncated"] == 1
+
+
+def test_scout_reports_llm_failure_instead_of_silently_using_demo_mode(monkeypatch):
+    candidate = {"sourceKey": "REMOTIVE:fail", "sourceName": "REMOTIVE", "title": "API Integration Engineer",
+                 "description": "Build API integrations and automation workflows.", "sourceUrl": "https://remotive.com/remote-jobs/fail",
+                 "company": "Example", "matchedSkills": ["Java", "API Integration"], "metadata": {"location": "Remote"}}
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_DEFAULT_MODEL", "test-model")
+    monkeypatch.setattr("app.scout._collect_remotive", lambda *_args: ([candidate], {"status": "OK", "fetched": 1, "matched": 1}))
+    monkeypatch.setattr("app.scout._call_model", lambda *_args: None)
+
+    result = discover_opportunities(client=httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"jobs": []}))),
+                                    profile_skills=["Java", "API Integration"], enabled_sources=["REMOTIVE"])
+
+    assert result["mode"] == "error"
+    assert result["llm"]["status"] == "ERROR"
+    assert result["llm"]["batchesFailed"] == 1
+    assert any("LLM" in error for error in result["sourceErrors"])
+    assert result["candidates"][0]["analysis"]["provider"] == "deterministic-fallback"
+
+
+def test_llm_provider_http_failure_is_available_as_a_reportable_error(monkeypatch):
+    from app.llm import call_model, get_last_error
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_DEFAULT_MODEL", "test-model")
+    monkeypatch.setenv("AIC_AGENT_RUNTIME_TOKEN", "test-token")
+    def post(url, **kwargs):
+        if url.endswith("/reserve"):
+            return httpx.Response(200, json={"reserved": True})
+        if url.endswith("/settle"):
+            return httpx.Response(200, json={"status": "UNKNOWN"})
+        return httpx.Response(403, request=httpx.Request("POST", url))
+    monkeypatch.setattr("app.llm.httpx.post", post)
+    assert call_model("system", "user") is None
+    assert get_last_error() == "LLM_HTTP_403"
