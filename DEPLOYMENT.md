@@ -2,7 +2,7 @@
 
 ## Current release status
 
-The current Compose stack is a local MVP. Do not expose it to the public internet or deploy it as a production autonomous income system yet. It contains owner authentication/MFA, opportunity analysis, research/verification/test records, manual owner approvals, project delivery and basic finance. Real external execution remains disabled.
+The current Compose stack is a local MVP. Do not expose it to the public internet or deploy it as a production autonomous income system yet. It contains owner authentication/MFA, automated Remotive opportunity discovery, opportunity analysis, research/verification/test records, manual owner approvals, project delivery and basic finance. Real external execution remains disabled.
 
 ## Local Compose deployment
 
@@ -24,9 +24,15 @@ Services are loopback-bound:
 
 Do not use docker compose down -v; it deletes persistent PostgreSQL and Redis data.
 
+## Automated opportunity discovery
+
+The Scout starts 60 seconds after Core starts and then runs every six hours. It reads the Remotive public job API, keeps the original listing URL/source attribution and filters for remote technical skills. Remotive advises a maximum of four reads per day and delays its public API listings by 24 hours; the six-hour interval enforces that cadence. The default country profile is `IR` (`AIC_SCOUT_COUNTRY_CODE`) and eligibility remains UNKNOWN unless an original listing explicitly confirms the country. Arbeitnow is disabled by default until commercial-use permission is clear. Manual scans use the same six-hour cooldown.
+
+For semantic LLM screening, configure `LLM_API_KEY` and `LLM_DEFAULT_MODEL`; without both, Scout runs in DEMO keyword-screening mode.
+
 ## First owner setup
 
-Open http://localhost:3001. Create the first owner account with a 14+ character password. AIC displays the TOTP secret once; save it in an authenticator app before leaving the screen. Then sign in using email, password and the current six-digit code.
+Open http://localhost:3001. Create the first owner account with a 14+ character password. AIC displays a TOTP QR code: in Google Authenticator tap `+` → `Scan a QR code` and scan it. The manual setup key is also available as a fallback. Keep the setup screen open until the account appears in your authenticator, then sign in using email, password and the current six-digit code. The QR code and secret are displayed only during this one-time setup session.
 
 Before setting up the owner on a production environment:
 - Generate a unique random AIC_SESSION_SECRET (32+ characters).
@@ -47,7 +53,7 @@ Configure SMTP host/port/user/password, EMAIL_FROM_ADDRESS, OWNER_NOTIFICATION_E
 Configure only a public address, one RPC URL and the matching chain ID. Never provide a seed phrase or private key. The current scanner supports native EVM coin transfers only.
 
 ### GitHub
-GitHub App integration is not active. The repository currently has no .git directory and no GitHub credentials. Do not expect branch/commit/PR automation yet.
+The local Git repository is connected to GitHub. A GitHub App integration for dashboard-controlled branch/commit/PR automation is not active yet.
 
 ## Production prerequisites (not yet complete)
 

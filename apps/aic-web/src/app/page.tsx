@@ -1,9 +1,15 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 
 type AnyRecord = Record<string, any>;
-type Tab = "overview" | "opportunities" | "approvals" | "projects" | "finance" | "agents" | "missions" | "tasks" | "optimization" | "engineering" | "wallet" | "email" | "settings";
+declare global {
+  interface Window {
+    ethereum?: { request(args: { method: string; params?: unknown[] }): Promise<unknown> };
+  }
+}
+type Tab = "overview" | "opportunities" | "approvals" | "projects" | "finance" | "execution" | "agents" | "missions" | "tasks" | "optimization" | "engineering" | "wallet" | "email" | "settings";
 
 async function api<T = AnyRecord>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/aic/${path.replace(/^\//, "")}`, {
@@ -18,6 +24,13 @@ async function api<T = AnyRecord>(path: string, init: RequestInit = {}): Promise
     throw new Error(message);
   }
   return body as T;
+}
+
+function decimalToWei(value: string) {
+  const normalized = value.trim();
+  if (!/^\d+(\.\d{1,18})?$/.test(normalized)) throw new Error("Enter a positive amount with up to 18 decimal places.");
+  const [whole, fraction = ""] = normalized.split(".");
+  return (BigInt(whole) * (BigInt(10) ** BigInt(18)) + BigInt((fraction + "0".repeat(18)).slice(0, 18))).toString();
 }
 
 function money(value: unknown, currency = "USD") {
@@ -59,6 +72,15 @@ export default function Home() {
   const [me, setMe] = useState<AnyRecord | null>(null);
   const [overview, setOverview] = useState<AnyRecord | null>(null);
   const [opportunities, setOpportunities] = useState<AnyRecord[]>([]);
+  const [opportunitySources, setOpportunitySources] = useState<AnyRecord[]>([]);
+  const [executionPlans, setExecutionPlans] = useState<AnyRecord[]>([]);
+  const [paymentRecords, setPaymentRecords] = useState<AnyRecord[]>([]);
+  const [behaviorProfiles, setBehaviorProfiles] = useState<AnyRecord[]>([]);
+  const [newTransfer, setNewTransfer] = useState({ projectId: "", toAddress: "", amount: "" });
+  const [newPayment, setNewPayment] = useState({ projectId: "", provider: "FIVERR", amount: "", currency: "USD" });
+  const [selectedPaymentId, setSelectedPaymentId] = useState("");
+  const [paymentReceipt, setPaymentReceipt] = useState({ providerReference: "", evidenceUrl: "", evidenceNote: "" });
+  const [autoResearchResults, setAutoResearchResults] = useState<Record<string, AnyRecord>>({});
   const [approvals, setApprovals] = useState<AnyRecord[]>([]);
   const [projects, setProjects] = useState<AnyRecord[]>([]);
   const [agents, setAgents] = useState<AnyRecord[]>([]);
@@ -70,6 +92,7 @@ export default function Home() {
   const [transactions, setTransactions] = useState<AnyRecord[]>([]);
   const [emails, setEmails] = useState<AnyRecord[]>([]);
   const [systemStatus, setSystemStatus] = useState<AnyRecord | null>(null);
+  const [scoutStatus, setScoutStatus] = useState<AnyRecord | null>(null);
   const [missions, setMissions] = useState<AnyRecord[]>([]);
   const [agentPerformance, setAgentPerformance] = useState<AnyRecord[]>([]);
   const [recommendations, setRecommendations] = useState<AnyRecord[]>([]);
@@ -109,6 +132,11 @@ export default function Home() {
       api<AnyRecord>("/agents/optimization-recommendations?status=PROPOSED"),
       api<AnyRecord>("/engineering/issues"),
       api<AnyRecord>("/engineering/git/operations"),
+      api<AnyRecord>("/scout/status"),
+      api<AnyRecord>("/opportunity-sources"),
+      api<AnyRecord>("/execution-plans"),
+      api<AnyRecord>("/finance/payments"),
+      api<AnyRecord>("/agents/learning/profiles"),
     ]);
     const value = (index: number) => results[index].status === "fulfilled" ? results[index].value : null;
     setOverview(value(0));
@@ -129,6 +157,11 @@ export default function Home() {
     setRecommendations(value(15)?.data || []);
     setEngineeringIssues(value(16)?.data || []);
     setGitOperations(value(17)?.data || []);
+    setScoutStatus(value(18));
+    setOpportunitySources(value(19)?.data || []);
+    setExecutionPlans(value(20)?.data || []);
+    setPaymentRecords(value(21)?.data || []);
+    setBehaviorProfiles(value(22)?.data || []);
   }, []);
 
   useEffect(() => {
@@ -241,6 +274,101 @@ export default function Home() {
     }, "Engineering issue recorded.");
   };
 
+  const runOpportunityScout = async () => {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const result = await api<AnyRecord>("/scout/run", { method: "POST", body: "{}" });
+      const added = Number(result?.candidates_new || 0);
+      setNotice(`AI Scout finished: ${label(result?.status)} · ${added} new opportunities · ${label(result?.mode)} screening.`);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Opportunity discovery failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createPaymentExpectation = async (event: FormEvent) => {
+    event.preventDefault();
+    await perform(async () => {
+      if (!newPayment.projectId) throw new Error("Select the project related to this payment.");
+      const idempotencyKey = `payment-${crypto.randomUUID()}`;
+      await api("/finance/payments", { method: "POST", body: JSON.stringify({
+        projectId: newPayment.projectId, opportunityId: null, provider: newPayment.provider,
+        amount: newPayment.amount, currency: newPayment.currency, idempotencyKey,
+      }) });
+      setNewPayment({ projectId: "", provider: "FIVERR", amount: "", currency: "USD" });
+    }, "Expected payment recorded. It is not counted as realized income until receipt evidence is recorded.");
+  };
+
+  const recordPaymentReceipt = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedPaymentId) return;
+    await perform(async () => {
+      await api(`/finance/payments/${selectedPaymentId}/receive`, { method: "POST", body: JSON.stringify(paymentReceipt) });
+      setSelectedPaymentId("");
+      setPaymentReceipt({ providerReference: "", evidenceUrl: "", evidenceNote: "" });
+    }, "Receipt recorded and one realized-income entry created.");
+  };
+
+  const createWalletTransferPlan = async (event: FormEvent) => {
+    event.preventDefault();
+    await perform(async () => {
+      if (!wallet?.ownershipVerified) throw new Error("Connect and verify MetaMask first.");
+      if (!newTransfer.projectId) throw new Error("Select a project for this transfer record.");
+      if (!/^0x[a-fA-F0-9]{40}$/.test(newTransfer.toAddress)) throw new Error("Enter a valid recipient wallet address.");
+      const amountWei = decimalToWei(newTransfer.amount);
+      if (BigInt(amountWei) <= BigInt(0)) throw new Error("Transfer amount must be greater than zero.");
+      const idempotencyKey = `wallet-transfer-${crypto.randomUUID()}`;
+      await api("/execution-plans", {
+        method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
+        body: JSON.stringify({
+          projectId: newTransfer.projectId,
+          opportunityId: null,
+          actionType: "WALLET_NATIVE_TRANSFER",
+          adapterKey: "METAMASK",
+          input: { toAddress: newTransfer.toAddress, amountWei, chainId: Number(wallet.wallet.chain_id), amount: newTransfer.amount, asset: wallet.wallet.native_symbol },
+          idempotencyKey,
+        }),
+      });
+      setNewTransfer({ projectId: "", toAddress: "", amount: "" });
+    }, "Transfer plan created. Approve it before MetaMask can be asked to send anything.");
+  };
+
+  const approveExecutionPlan = async (plan: AnyRecord) => perform(() => api(`/execution-plans/${plan.id}/approve`, {
+    method: "POST", body: JSON.stringify({ note: "Owner approved this specific transfer plan. Final transaction approval remains in MetaMask." }),
+  }), "Plan approved. MetaMask confirmation is still required.");
+
+  const sendExecutionPlan = async (plan: AnyRecord) => {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      if (!window.ethereum) throw new Error("MetaMask is not available in this browser.");
+      if (!wallet?.ownershipVerified) throw new Error("The configured MetaMask wallet is not verified.");
+      const input = typeof plan.input_json === "string" ? JSON.parse(plan.input_json) : plan.input_json;
+      const accounts = await window.ethereum.request({ method: "eth_requestAccounts" }) as string[];
+      const from = accounts?.[0];
+      if (!from || from.toLowerCase() !== String(wallet.wallet.wallet_address).toLowerCase()) throw new Error("Select the same verified MetaMask account before sending.");
+      const chainHex = await window.ethereum.request({ method: "eth_chainId" }) as string;
+      if (Number(BigInt(chainHex)) !== Number(input.chainId)) throw new Error("Switch MetaMask to the network selected when this plan was created.");
+      const accepted = window.confirm(`Send ${input.amount} ${input.asset} to ${input.toAddress}?
+
+MetaMask will open for final confirmation. This transaction may be irreversible.`);
+      if (!accepted) return;
+      const txHash = await window.ethereum.request({ method: "eth_sendTransaction", params: [{
+        from, to: input.toAddress, value: `0x${BigInt(input.amountWei).toString(16)}`,
+      }] }) as string;
+      await api(`/execution-plans/${plan.id}/submit`, { method: "POST", body: JSON.stringify({ txHash }) });
+      setNotice(`MetaMask submitted transaction ${txHash}. AIC is checking it against the approved plan.`);
+      await refresh();
+    } catch (e) {
+      const code = (e as { code?: number })?.code;
+      setError(code === 4001 ? "You rejected the MetaMask transaction." : e instanceof Error ? e.message : "Wallet transaction failed.");
+    } finally { setBusy(false); }
+  };
+
+  const confirmExecutionPlan = async (plan: AnyRecord) => perform(() => api(`/execution-plans/${plan.id}/confirm`, { method: "POST", body: "{}" }), "Transaction receipt checked.");
+
   const submitOpportunity = async (event: FormEvent) => {
     event.preventDefault();
     await perform(async () => {
@@ -289,11 +417,42 @@ export default function Home() {
     }, "Expense record saved.");
   };
 
-  const submitWallet = async (event: FormEvent) => {
-    event.preventDefault();
-    await perform(async () => {
-      await api("/wallet", { method: "PUT", body: JSON.stringify({ ...newWallet, chainId: Number(newWallet.chainId) }) });
-    }, "Watch-only wallet configured. No signing key was requested or stored.");
+  const connectMetaMask = async () => {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      if (!window.ethereum) throw new Error("MetaMask was not detected. Install or unlock the MetaMask browser extension first.");
+      const accounts = await window.ethereum.request({ method: "eth_requestAccounts" }) as string[];
+      const address = accounts?.[0];
+      if (!address || !/^0x[a-fA-F0-9]{40}$/.test(address)) throw new Error("MetaMask did not return a valid public address.");
+      const chainHex = await window.ethereum.request({ method: "eth_chainId" }) as string;
+      const chainId = Number(BigInt(chainHex));
+      const networks: Record<number, { name: string; symbol: string }> = {
+        1: { name: "Ethereum Mainnet", symbol: "ETH" },
+        11155111: { name: "Sepolia Testnet", symbol: "ETH" },
+        137: { name: "Polygon", symbol: "POL" },
+        80002: { name: "Polygon Amoy Testnet", symbol: "POL" },
+        42161: { name: "Arbitrum One", symbol: "ETH" },
+        10: { name: "Optimism", symbol: "ETH" },
+        8453: { name: "Base", symbol: "ETH" },
+        84532: { name: "Base Sepolia Testnet", symbol: "ETH" },
+      };
+      const network = networks[chainId] || { name: `EVM Chain ${chainId}`, symbol: "ETH" };
+      const challenge = await api<AnyRecord>("/wallet/challenge", {
+        method: "POST", body: JSON.stringify({ walletAddress: address }),
+      });
+      const messageHex = `0x${Array.from(new TextEncoder().encode(challenge.message), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+      const signature = await window.ethereum.request({ method: "personal_sign", params: [messageHex, address] }) as string;
+      await api("/wallet/verify", {
+        method: "POST",
+        body: JSON.stringify({ challengeId: challenge.challengeId, walletAddress: address, signature, chainId, networkName: network.name, nativeSymbol: network.symbol }),
+      });
+      setNewWallet({ walletAddress: address, chainId: String(chainId), networkName: network.name, nativeSymbol: network.symbol });
+      setNotice("MetaMask connected. Wallet ownership verified. AIC has watch-only access; no transfer was requested.");
+      await refresh();
+    } catch (e) {
+      const code = (e as { code?: number })?.code;
+      setError(code === 4001 ? "You rejected the MetaMask request." : e instanceof Error ? e.message : "MetaMask connection failed.");
+    } finally { setBusy(false); }
   };
 
   const nav: { key: Tab; title: string; icon: string }[] = [
@@ -302,6 +461,7 @@ export default function Home() {
     { key: "approvals", title: "Approvals", icon: "◇" },
     { key: "projects", title: "Projects", icon: "▣" },
     { key: "finance", title: "Finance", icon: "＄" },
+    { key: "execution", title: "Execution Engine", icon: "⇧" },
     { key: "agents", title: "AI Workforce", icon: "✳" },
     { key: "missions", title: "Missions", icon: "⌘" },
     { key: "tasks", title: "Tasks", icon: "≡" },
@@ -327,10 +487,21 @@ export default function Home() {
             ? "First run only. Create the owner account and enroll a six-digit authenticator."
             : "Sign in with your password and current authenticator code."}</p>
           {setupMfa && <div className="notice-box mfa-setup">
-            <strong>Authenticator enrollment — save this secret now</strong>
+            <strong>Scan this QR code with Google Authenticator</strong>
+            <p>Open Google Authenticator, tap <b>+</b>, choose <b>Scan a QR code</b>, then point your phone at this code.</p>
+            <div className="mfa-qr-frame">
+              <QRCodeSVG
+                value={setupMfa.uri}
+                size={224}
+                level="M"
+                includeMargin
+                title="AIC Google Authenticator enrollment QR code"
+                aria-label="Scan this QR code to add AIC to Google Authenticator"
+              />
+            </div>
+            <p className="mfa-qr-caption">Can't scan it? Add an account manually and enter this setup key:</p>
             <code>{setupMfa.secret}</code>
-            <p>Add it to Google Authenticator, Aegis, 1Password or another TOTP app as a time-based code. The secret is displayed only during this setup session.</p>
-            <small>OTP URI: {setupMfa.uri}</small>
+            <p>The QR code and key are shown only during this one-time setup session. Save the account in your authenticator before leaving this page.</p>
           </div>}
           <form onSubmit={authenticate} className="stack">
             <label>Email<input type="email" autoComplete="username" required value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} /></label>
@@ -343,7 +514,7 @@ export default function Home() {
             {authMode === "setup" ? "Already initialized? Sign in" : "First run? Create owner account"}
           </button>}
           {error && <div className="alert error">{error}</div>}
-          <div className="auth-foot">Demo mode · Real execution disabled · Private owner workspace</div>
+          <div className="auth-foot">Private owner workspace · External actions require explicit approval</div>
         </div>
       </main>
     );
@@ -382,13 +553,13 @@ export default function Home() {
           <>
             <div className="hero-panel">
               <div><p className="eyebrow">SYSTEM STATUS · PHASE 2 FOUNDATION EXTENSION</p><h1>Build income.<br/><span>With control.</span></h1>
-                <p className="muted">AIC now supports owner authentication, opportunity analysis, proposal drafts, approvals, project tracking and financial records. External actions remain disabled.</p>
+                <p className="muted">AI Scout searches public opportunity feeds, ranks relevant leads and keeps the pipeline updated. Owner review is required before any application or paid work. Marketplace actions remain disabled; native wallet transfers require separate owner approval in MetaMask.</p>
               </div>
               <div className="hero-orb"><span>AI</span><small>CONTROLLED<br/>AUTONOMY</small></div>
             </div>
             <div className="metric-grid">
               <Metric title="Active Agents" value={overview?.activeAgents ?? 0} note="Registered agent roles" />
-              <Metric title="Opportunities" value={overview?.opportunities ?? 0} note="Manually sourced / reviewed" />
+              <Metric title="Opportunities" value={overview?.opportunities ?? 0} note="AI-discovered and owner-reviewed" />
               <Metric title="Pending Tasks" value={overview?.pendingTasks ?? 0} note="Queued or running" />
               <Metric title="Approvals" value={overview?.pendingApprovals ?? 0} note="Waiting for your decision" />
               <Metric title="Active Projects" value={overview?.activeProjects ?? 0} note="In delivery" />
@@ -400,7 +571,7 @@ export default function Home() {
               </section>
               <section className="panel"><div className="panel-head"><div><p className="eyebrow">NEXT ACTIONS</p><h3>Owner attention</h3></div></div>
                 <div className="action-list">
-                  <button onClick={() => setTab("opportunities")}>＋ Add an opportunity <span>Research a client brief</span></button>
+                  <button onClick={runOpportunityScout} disabled={busy}>◎ Run AI opportunity scan <span>Search public job feeds now</span></button>
                   <button onClick={() => setTab("approvals")}>◇ Review approvals <span>{approvals.length} waiting</span></button>
                   <button onClick={() => setTab("finance")}>＄ Record an income <span>Keep realized money auditable</span></button>
                 </div>
@@ -412,7 +583,24 @@ export default function Home() {
         {tab === "opportunities" && (
           <div className="content-grid">
             <section className="panel">
-              <div className="panel-head"><div><p className="eyebrow">DISCOVERY INTAKE</p><h3>Add opportunity</h3></div><Badge>Manual / approved sources</Badge></div>
+              <div className="panel-head"><div><p className="eyebrow">AUTONOMOUS DISCOVERY</p><h3>AI Opportunity Scout</h3></div><Badge>{scoutStatus?.enabled ? "AUTO · EVERY 6 HOURS" : "SCHEDULE DISABLED"}</Badge></div>
+              <p className="muted tiny">Scout checks public APIs, filters remote technical roles against the configured skill profile, ranks them and stores new leads. Every listing keeps its original source link.</p>
+              <div className="scout-stats">
+                <div><small>Last scan</small><strong>{scoutStatus?.latestRun?.started_at ? date(scoutStatus.latestRun.started_at) : "Not run yet"}</strong></div>
+                <div><small>Last result</small><strong>{scoutStatus?.latestRun ? `${label(scoutStatus.latestRun.status)} · ${Number(scoutStatus.latestRun.candidates_new || 0)} new` : "Waiting for first scan"}</strong></div>
+                <div><small>Screening mode</small><strong>{label(scoutStatus?.latestRun?.mode || "Awaiting first run")}</strong></div>
+              </div>
+              <button className="primary full" onClick={runOpportunityScout} disabled={busy}>◎ Run opportunity scan now</button>
+              <p className="muted tiny">Active public feeds: <a href="https://remotive.com" target="_blank" rel="noreferrer">Remotive</a>, <a href="https://himalayas.app" target="_blank" rel="noreferrer">Himalayas</a> and <a href="https://remoteok.com" target="_blank" rel="noreferrer">Remote OK</a>. Each listing keeps its attribution and original application link. Arbeitnow remains disabled until its terms are approved.</p>
+              <p className="muted tiny">Country profile: {scoutStatus?.countryCode || "IR"} · Eligibility stays UNKNOWN unless the listing explicitly confirms it.</p>
+              <div className="panel-subhead"><strong>Connected opportunity sources</strong><small>{opportunitySources.filter((source)=>source.enabled && source.terms_review_status === "APPROVED").length} active / {opportunitySources.length} registered</small></div>
+              <div className="list">{opportunitySources.map((source)=><div className="list-row" key={source.source_key}>
+                <span><strong>{source.display_name}</strong><small>{label(source.connector_key)} · {label(source.terms_review_status)}</small></span>
+                <span className={source.enabled ? "positive" : "muted"}>{source.enabled ? "Active" : source.terms_review_status === "REJECTED" ? "Restricted" : "Awaiting access"}</span>
+              </div>)}</div>
+              <div className="notice-box">Himalayas and Remote OK are connected through their public APIs and must retain attribution links. Fiverr requires an approved developer application and OAuth credentials. Upwork and Freelancer.com are disabled because their official eligibility policies exclude people located in Iran.</div>
+              <details className="workflow-details">
+                <summary>Manual opportunity intake (optional)</summary>
               <form className="stack" onSubmit={submitOpportunity}>
                 <label>Project title<input required minLength={3} value={newOpportunity.title} onChange={(e)=>setNewOpportunity({...newOpportunity,title:e.target.value})} placeholder="Spring Boot REST API development"/></label>
                 <label>Project brief<textarea required minLength={20} rows={6} value={newOpportunity.description} onChange={(e)=>setNewOpportunity({...newOpportunity,description:e.target.value})} placeholder="Paste the project description here. Do not include passwords or private data."/></label>
@@ -426,22 +614,46 @@ export default function Home() {
                   <label>Budget max<input type="number" min="0" step="0.01" value={newOpportunity.budgetMax} onChange={(e)=>setNewOpportunity({...newOpportunity,budgetMax:e.target.value})}/></label>
                   <label>Currency<select value={newOpportunity.currency} onChange={(e)=>setNewOpportunity({...newOpportunity,currency:e.target.value})}><option>USD</option><option>IRR</option><option>EUR</option><option>USDT</option><option>USDC</option></select></label>
                 </div>
-                <p className="muted tiny">AIC will analyze the brief and queue a proposal draft. It will not scrape marketplaces or submit proposals automatically.</p>
-                <button className="primary" disabled={busy}>Save & analyze opportunity →</button>
+                <p className="muted tiny">Manual intake is optional. Automatically discovered listings are collected through the Scout above.</p>
+                <button className="secondary" disabled={busy}>Save & analyze opportunity →</button>
               </form>
+              </details>
             </section>
             <section className="panel">
               <div className="panel-head"><div><p className="eyebrow">OPPORTUNITY PIPELINE</p><h3>{opportunities.length} opportunities</h3></div></div>
-              {opportunities.length === 0 ? <Empty text="Add your first client brief to begin."/> :
+              {opportunities.length === 0 ? <Empty text="The Scout has not found any matching leads yet. Run a scan or wait for the next scheduled check."/> :
                 <div className="opportunity-list">{opportunities.map((o) => <article className="opportunity-card" key={o.id}>
                   <div className="card-title-row"><h4>{o.title}</h4><Badge>{label(o.status)}</Badge></div>
                   <p className="muted clamp">{o.description}</p>
-                  <div className="tag-row"><span>{label(o.source_name)}</span><span>{label(o.category)}</span>{o.budget_max && <span>Budget up to {money(o.budget_max,o.currency)}</span>}</div>
-                  {o.fit_score != null && <div className="scores"><span>Fit <b>{o.fit_score}/100</b></span><span>Risk <b>{o.risk_score}/100</b></span><span>Time <b>{o.estimated_hours}h</b></span></div>}
+                  <div className="tag-row"><span>{label(o.source_name)}</span><span>{label(o.category)}</span>{o.source_company && <span>{o.source_company}</span>}{o.source_location && <span>{o.source_location}</span>}{o.source_employment_type && <span>{o.source_employment_type}</span>}{o.source_salary && <span>{o.source_salary}</span>}{o.budget_max && <span>Budget up to {money(o.budget_max,o.currency)}</span>}</div>
+                  {o.discovery_summary && <p className="muted tiny">{o.discovery_summary}</p>}
+                  {o.source_country_eligibility && <div className="tag-row"><span>Country eligibility: {label(o.source_country_eligibility)}</span></div>}
+                  {o.fit_score != null && <div className="scores"><span>Fit <b>{o.fit_score}/100</b></span><span>Risk <b>{o.risk_score}/100</b></span>{o.estimated_hours != null && <span>Time <b>{o.estimated_hours}h</b></span>}</div>}
+                  {o.source_url && <p className="tiny"><a href={o.source_url} target="_blank" rel="noopener noreferrer">Open original listing ↗</a> · Source: {label(o.source_name)}</p>}
                   {o.proposal_draft && <details><summary>View proposal draft</summary><pre className="proposal-text">{o.proposal_draft}</pre></details>}
                   <details className="workflow-details">
                     <summary>Research · Verify · Test</summary>
                     <div className="workflow-box">
+                      <div className="button-row">
+                        <button className="secondary small" disabled={busy} onClick={()=>perform(async()=>{
+                          const result = await api<AnyRecord>(`/opportunities/${o.id}/research/auto`,{method:"POST",body:"{}"});
+                          setAutoResearchResults((current)=>({...current,[o.id]:result}));
+                        },"Independent research finished. All collected evidence remains UNVERIFIED until you review it.")}>Run independent multi-source research</button>
+                        <button className="secondary small" disabled={busy} onClick={()=>perform(async()=>{
+                          const report = await api<AnyRecord>(`/opportunities/${o.id}/research`);
+                          const saved = report.researchRuns?.[0];
+                          if (!saved) throw new Error("No saved independent research run exists for this opportunity.");
+                          const parsed = saved.findings_json_text ? JSON.parse(saved.findings_json_text) : {};
+                          setAutoResearchResults((current)=>({...current,[o.id]:{...parsed,status:saved.status,researchRunId:saved.id,verificationStatus:"UNVERIFIED",ownerReviewRequired:true}}));
+                        },"Latest saved research loaded.")}>Load saved research</button>
+                      </div>
+                      {autoResearchResults[o.id] && <div className="notice-box">
+                        <strong>Independent research · {label(autoResearchResults[o.id].status)}</strong>
+                        <p>{autoResearchResults[o.id].synthesis || autoResearchResults[o.id].providerAnswer || "Sources collected; configure an LLM provider for a synthesized report."}</p>
+                        <small>{autoResearchResults[o.id].evidenceAdded ?? autoResearchResults[o.id].findings?.length ?? 0} research sources · Owner verification required</small>
+                        <ul>{(autoResearchResults[o.id].findings || []).slice(0,5).map((finding:AnyRecord)=><li key={finding.url}><a href={finding.url} target="_blank" rel="noopener noreferrer">{finding.title || finding.url}</a></li>)}</ul>
+                      </div>}
+
                       <p className="eyebrow">01 / RESEARCH REPORT</p>
                       <form className="stack compact-form" onSubmit={(event)=>{
                         event.preventDefault();
@@ -600,6 +812,58 @@ export default function Home() {
               </tbody></table></div>
               <p className="muted tiny">AIC never combines different currencies into one total. Only RECEIVED income counts as realized income.</p>
             </section>
+            <section className="panel"><div className="panel-head"><div><p className="eyebrow">PAYMENT TRACKING</p><h3>Expected & received payments</h3></div><Badge>{paymentRecords.length} records</Badge></div>
+              <form className="form-grid" onSubmit={createPaymentExpectation}>
+                <label>Related project<select required value={newPayment.projectId} onChange={(e)=>setNewPayment({...newPayment,projectId:e.target.value})}><option value="">Select project</option>{projects.map((project)=><option key={project.id} value={project.id}>{project.title}</option>)}</select></label>
+                <label>Provider<input required maxLength={120} value={newPayment.provider} onChange={(e)=>setNewPayment({...newPayment,provider:e.target.value})}/></label>
+                <label>Expected amount<input required type="number" min="0.000000000000000001" step="0.000000000000000001" value={newPayment.amount} onChange={(e)=>setNewPayment({...newPayment,amount:e.target.value})}/></label>
+                <label>Currency<input required minLength={3} maxLength={8} value={newPayment.currency} onChange={(e)=>setNewPayment({...newPayment,currency:e.target.value.toUpperCase()})}/></label>
+                <button className="primary" disabled={busy || projects.length===0}>Record expected payment</button>
+              </form>
+              {paymentRecords.length===0 ? <Empty text="No payment records yet. Incoming MetaMask transfers can be recognized from the Treasury tab."/> :
+                <div className="table-wrap"><table><thead><tr><th>Provider</th><th>Reference</th><th>Amount</th><th>Status / Action</th></tr></thead><tbody>{paymentRecords.map((payment)=><tr key={payment.id}><td>{payment.provider}</td><td><small>{payment.provider_reference || payment.id}</small></td><td>{money(payment.amount,payment.currency)}</td><td><Badge>{label(payment.status)}</Badge>{["PENDING","CONFIRMED"].includes(payment.status) && <button className="secondary small" onClick={()=>{setSelectedPaymentId(payment.id);setPaymentReceipt({providerReference:"",evidenceUrl:"",evidenceNote:""});}}>Record receipt</button>}</td></tr>)}</tbody></table></div>}
+              {selectedPaymentId && <form className="stack receipt-form" onSubmit={recordPaymentReceipt}>
+                <strong>Receipt evidence</strong>
+                <label>Provider transaction/reference<input required maxLength={240} value={paymentReceipt.providerReference} onChange={(e)=>setPaymentReceipt({...paymentReceipt,providerReference:e.target.value})}/></label>
+                <label>HTTPS evidence URL<input required type="url" value={paymentReceipt.evidenceUrl} onChange={(e)=>setPaymentReceipt({...paymentReceipt,evidenceUrl:e.target.value})} placeholder="https://…"/></label>
+                <label>Verification note<textarea required minLength={10} maxLength={2000} rows={2} value={paymentReceipt.evidenceNote} onChange={(e)=>setPaymentReceipt({...paymentReceipt,evidenceNote:e.target.value})}/></label>
+                <div className="button-row"><button className="primary small" disabled={busy}>Confirm receipt</button><button type="button" className="secondary small" onClick={()=>setSelectedPaymentId("")}>Cancel</button></div>
+              </form>}
+            </section>
+          </>
+        )}
+
+        {tab === "execution" && (
+          <>
+            <div className="content-grid">
+              <section className="panel"><div className="panel-head"><div><p className="eyebrow">OWNER-APPROVED EXECUTION</p><h3>Native wallet transfer</h3></div><Badge>{wallet?.ownershipVerified ? (wallet?.walletTransferEnabled ? "MetaMask verified · transfer enabled" : "MetaMask verified · transfer disabled") : "Wallet required"}</Badge></div>
+                <p className="muted tiny">AIC prepares and records the plan. You approve it here, then MetaMask shows the actual transaction for a separate final confirmation. Only native EVM coin transfers are supported in this first live adapter.</p>
+                <form className="stack" onSubmit={createWalletTransferPlan}>
+                  <label>Related project<select required value={newTransfer.projectId} onChange={(e)=>setNewTransfer({...newTransfer,projectId:e.target.value})}><option value="">Select a project</option>{projects.map((project)=><option key={project.id} value={project.id}>{project.title}</option>)}</select></label>
+                  <label>Recipient public address<input required pattern="0x[a-fA-F0-9]{40}" value={newTransfer.toAddress} onChange={(e)=>setNewTransfer({...newTransfer,toAddress:e.target.value})} placeholder="0x…"/></label>
+                  <label>Amount ({wallet?.wallet?.native_symbol || "ETH"})<input required type="number" min="0.000000000000000001" step="0.000000000000000001" value={newTransfer.amount} onChange={(e)=>setNewTransfer({...newTransfer,amount:e.target.value})}/></label>
+                  <div className="notice-box">Network: {wallet?.wallet?.network_name || "Connect MetaMask first"} · Chain ID: {wallet?.wallet?.chain_id || "—"}. Outgoing transfers: {wallet?.walletTransferEnabled ? "enabled by operator" : "disabled by default"}.</div>
+                  <button className="primary" disabled={busy || !wallet?.ownershipVerified || projects.length===0}>Create transfer plan</button>
+                </form>
+              </section>
+              <section className="panel"><div className="panel-head"><div><p className="eyebrow">EXECUTION POLICY</p><h3>Two confirmations</h3></div></div>
+                <div className="list"><div className="list-row"><span>1. AIC owner approval</span><Badge>Required</Badge></div><div className="list-row"><span>2. MetaMask transaction approval</span><Badge>Required</Badge></div><div className="list-row"><span>3. RPC transaction verification</span><Badge>Required</Badge></div><div className="list-row"><span>4. On-chain receipt confirmation</span><Badge>Required</Badge></div></div>
+                <div className="notice-box danger-box">A blockchain transfer is irreversible. Verify the recipient, network, amount and gas fee inside MetaMask before confirming. AIC never receives your private key.</div>
+              </section>
+            </div>
+            <section className="panel"><div className="panel-head"><div><p className="eyebrow">DURABLE EXECUTION PLANS</p><h3>{executionPlans.length} plans</h3></div><button className="secondary small" onClick={()=>perform(refresh,"Execution plans refreshed")}>Refresh</button></div>
+              {executionPlans.length===0 ? <Empty text="No execution plans yet."/> : <div className="project-list">{executionPlans.map((plan)=><article className="project-card" key={plan.id}>
+                <div className="card-title-row"><h4>{label(plan.action_type)}</h4><Badge>{label(plan.status)}</Badge></div>
+                <small className="muted">{plan.adapter_key} · {date(plan.created_at)}</small>
+                {plan.tx_hash && <p className="tiny"><code>{plan.tx_hash}</code></p>}
+                <div className="button-row">
+                  {plan.status === "PLANNED" && <button className="primary small" disabled={busy} onClick={()=>approveExecutionPlan(plan)}>Approve plan</button>}
+                  {plan.status === "APPROVED" && plan.action_type === "WALLET_NATIVE_TRANSFER" && <button className="primary small" disabled={busy || !wallet?.walletTransferEnabled} onClick={()=>sendExecutionPlan(plan)}>Send via MetaMask</button>}
+                  {plan.status === "SUBMITTED" && <button className="secondary small" disabled={busy} onClick={()=>confirmExecutionPlan(plan)}>Check on-chain receipt</button>}
+                  {plan.status === "APPROVED" && plan.dry_run && <button className="secondary small" disabled={busy} onClick={()=>perform(()=>api(`/execution-plans/${plan.id}/run`,{method:"POST",body:"{}"}),"Dry run completed without external side effects")}>Run dry run</button>}
+                </div>
+              </article>)}</div>}
+            </section>
           </>
         )}
 
@@ -635,7 +899,7 @@ export default function Home() {
           <>
             <section className="panel">
               <div className="panel-head"><div><p className="eyebrow">CONTINUOUS LEARNING</p><h3>Agent performance</h3></div>
-                <button className="primary small" disabled={busy} onClick={()=>perform(()=>api("/agents/optimization-review",{method:"POST",body:"{}"}),"Optimization review generated. Recommendations await your decision.")}>Run optimization review</button>
+                <button className="primary small" disabled={busy} onClick={()=>perform(()=>api("/agents/learning/review",{method:"POST",body:"{}"}),"Learning review completed. Eligible strategy profiles were automatically updated; recommendations remain available for review.")}>Run learning review</button>
               </div>
               {agentPerformance.length===0 ? <Empty text="No agent performance records yet."/> : <div className="table-wrap"><table><thead><tr><th>Agent</th><th>Total tasks</th><th>Successful</th><th>Failed</th><th>Pending</th></tr></thead><tbody>
                 {agentPerformance.map((a)=><tr key={a.agent_key}><td>{a.name}<small>{a.agent_key} · {label(a.department)}</small></td><td>{a.total_tasks}</td><td className="positive">{a.succeeded_tasks}</td><td className="negative">{a.failed_tasks}</td><td>{a.pending_tasks}</td></tr>)}
@@ -652,7 +916,10 @@ export default function Home() {
                   <button className="danger small" disabled={busy} onClick={()=>perform(()=>api(`/agents/optimization-recommendations/${r.id}/decision`,{method:"POST",body:JSON.stringify({accepted:false,note:"Rejected by owner"})}),"Recommendation rejected.")}>Reject</button>
                 </div>
               </article>)}</div>}
-              <div className="notice-box">Accepting a recommendation records the decision only. AIC does not automatically change Agent permissions, model limits or budgets.</div>
+              <div className="notice-box">AIC now automatically tunes only bounded strategy-scoring weights after at least five evaluated outcomes in 30 days. Changes are versioned and reversible. It never changes prompts, permissions, tool access, budgets, model access or execution status.</div>
+            <section className="panel"><div className="panel-head"><div><p className="eyebrow">AUTOMATIC BEHAVIOR PROFILES</p><h3>{behaviorProfiles.length} active profiles</h3></div></div>
+              {behaviorProfiles.length===0 ? <Empty text="Profiles are created after an agent has at least five recent evaluated outcomes."/> : <div className="table-wrap"><table><thead><tr><th>Agent</th><th>Version</th><th>Evidence</th><th>Average quality</th><th>Updated</th></tr></thead><tbody>{behaviorProfiles.map((profile)=><tr key={profile.agent_key}><td>{profile.agent_name}</td><td>v{profile.profile_version}</td><td>{profile.evidence_count}</td><td>{profile.average_quality ?? "—"}</td><td>{date(profile.updated_at)}</td></tr>)}</tbody></table></div>}
+            </section>
             </section>
           </>
         )}
@@ -697,19 +964,16 @@ export default function Home() {
 
         {tab === "wallet" && (
           <div className="content-grid">
-            <section className="panel"><div className="panel-head"><div><p className="eyebrow">WATCH-ONLY TREASURY</p><h3>Configure public wallet</h3></div><Badge>Read only</Badge></div>
-              <form className="stack" onSubmit={submitWallet}>
-                <label>Public EVM address<input required pattern="0x[a-fA-F0-9]{40}" value={newWallet.walletAddress} onChange={(e)=>setNewWallet({...newWallet,walletAddress:e.target.value})} placeholder="0x…"/></label>
-                <label>Chain ID<input type="number" required min="1" value={newWallet.chainId} onChange={(e)=>setNewWallet({...newWallet,chainId:e.target.value})}/></label>
-                <div className="form-grid"><label>Network name<input required value={newWallet.networkName} onChange={(e)=>setNewWallet({...newWallet,networkName:e.target.value})}/></label><label>Native symbol<input required value={newWallet.nativeSymbol} onChange={(e)=>setNewWallet({...newWallet,nativeSymbol:e.target.value})}/></label></div>
-                <button className="primary" disabled={busy}>Save public address</button>
-              </form>
-              <div className="notice-box">Never enter a seed phrase, private key or keystore. AIC cannot sign or send transactions.</div>
+            <section className="panel"><div className="panel-head"><div><p className="eyebrow">METAMASK TREASURY</p><h3>Connect your wallet</h3></div><Badge>{wallet?.ownershipVerified ? "Verified" : "Not connected"}</Badge></div>
+              <p className="muted tiny">Connect MetaMask and sign a one-time ownership challenge. The signature is not a transaction and grants AIC no spending permission.</p>
+              <button className="primary full" disabled={busy} onClick={connectMetaMask}>◇ {wallet?.ownershipVerified ? "Reconnect MetaMask" : "Connect MetaMask"}</button>
+              {wallet?.configured && <div className="wallet-address">{wallet.wallet?.wallet_address}</div>}
+              <div className="notice-box">Never enter or share a Seed Phrase or Private Key. AIC does not receive wallet keys or custody your funds. Every transfer must be reviewed in MetaMask itself.</div>
             </section>
             <section className="panel"><div className="panel-head"><div><p className="eyebrow">WALLET STATUS</p><h3>Current treasury</h3></div><button className="secondary small" onClick={()=>perform(()=>api("/wallet/refresh",{method:"POST",body:"{}"}),"Wallet scan completed")}>↻ Refresh chain</button></div>
               {wallet?.configured ? <><div className="wallet-address">{wallet.wallet?.wallet_address}</div><div className="metric-grid compact"><Metric title="Network" value={wallet.wallet?.network_name}/><Metric title="Balance" value={wallet.wallet?.last_balance ?? "—"} note={wallet.wallet?.native_symbol}/><Metric title="Last scanned block" value={wallet.wallet?.last_scanned_block ?? "—"}/></div><small className="muted">Last check: {date(wallet.wallet?.last_checked_at)}</small></> : <Empty text="No public wallet address configured."/>}
-              <div className="table-wrap"><table><thead><tr><th>Incoming transaction</th><th>Asset / amount</th><th>Block</th></tr></thead><tbody>{transactions.map((t)=><tr key={t.id}><td><code>{String(t.tx_hash).slice(0,16)}…</code></td><td>{t.amount} {t.asset_symbol}</td><td>{t.block_number}</td></tr>)}{transactions.length===0&&<tr><td colSpan={3}>No incoming native transfers indexed.</td></tr>}</tbody></table></div>
-              <p className="muted tiny">Current indexer tracks native EVM coin transfers only. ERC-20 USDT/USDC event indexing is not yet enabled.</p>
+              <div className="table-wrap"><table><thead><tr><th>Incoming transaction</th><th>Asset / amount</th><th>Block</th><th>Ledger</th></tr></thead><tbody>{transactions.map((t)=><tr key={t.id}><td><code>{String(t.tx_hash).slice(0,16)}…</code><small>{t.from_address}</small></td><td>{t.amount} {t.asset_symbol}</td><td>{t.block_number}</td><td>{t.status === "DETECTED" ? <button className="secondary small" disabled={busy} onClick={()=>perform(()=>api(`/wallet/transactions/${t.id}/recognize-income`,{method:"POST",body:"{}"}),"Incoming transfer recognized as realized income.")}>Record income</button> : <Badge>{label(t.status)}</Badge>}</td></tr>)}{transactions.length===0&&<tr><td colSpan={4}>No incoming transfers indexed.</td></tr>}</tbody></table></div>
+              <p className="muted tiny">Native incoming transfers are indexed. ERC-20 token indexing is enabled only for contract addresses explicitly allowlisted by the operator. Wallet ownership: {wallet?.ownershipVerified ? "cryptographically verified" : "not verified"}.</p>
             </section>
           </div>
         )}
@@ -721,7 +985,7 @@ export default function Home() {
 
         {tab === "settings" && <section className="panel"><div className="panel-head"><div><p className="eyebrow">RUNTIME CONFIGURATION</p><h3>Safety & environment</h3></div><Badge>Read only</Badge></div>
           <div className="settings-grid"><Info title="Environment" value={systemStatus?.environment || "unknown"}/><Info title="Demo mode" value={String(systemStatus?.demoMode)}/><Info title="External execution" value={String(systemStatus?.executionEnabled)}/><Info title="Authenticated owner" value={me?.email || "—"}/></div>
-          <div className="notice-box danger-box"><strong>Do not enable execution yet.</strong><p>Real marketplace connectors, policy gates, sandbox execution, complete audit/approval coverage, MFA and production hardening are not all complete. Keep AIC_DEMO_MODE=true and AIC_EXECUTION_ENABLED=false.</p></div>
+          <div className="notice-box danger-box"><strong>Do not enable execution yet.</strong><p>Real marketplace connectors, policy gates, sandbox execution, complete audit/approval coverage, MFA and production hardening are not all complete. Keep AIC_DEMO_MODE=true, AIC_EXECUTION_ENABLED=false and AIC_WALLET_TRANSFER_ENABLED=false until a Sepolia testnet drill is completed.</p></div>
           <button className="danger" onClick={logout}>Sign out from this device</button>
         </section>}
 

@@ -30,25 +30,35 @@ docker compose down -v is destructive and deletes persistent database/cache volu
 ## Owner setup and MFA
 
 - First owner setup is available only while no owner row exists.
-- Setup creates a TOTP secret and returns it once.
-- Store the secret in a trusted authenticator app before leaving the setup screen.
+- Setup creates a TOTP secret and returns an `otpauth://` URI once; the dashboard renders it as a QR code.
+- In Google Authenticator choose `+` → `Scan a QR code`. The manual key remains available as a fallback. Save the account before leaving the one-time setup screen.
 - Password is BCrypt-hashed; TOTP secret is AES-GCM encrypted in PostgreSQL.
 - The local fallback encryption/session secrets are development-only.
 - Do not rotate AIC_ENCRYPTION_KEY after MFA enrollment without a migration/re-enrollment plan.
 - If the authenticator is lost, the current MVP has no recovery-code workflow. Do not treat the MFA setup as production-ready until a secure recovery process is implemented.
 
+## Automated opportunity discovery
+
+- Core starts the Scout after a 60-second initial delay, then repeats every six hours. The same six-hour cooldown applies to manual scans.
+- Active source: the Remotive public job API. Scout filters remote technical listings against `AIC_SCOUT_PROFILE_SKILLS`, deduplicates canonical URLs and retains the original source link and attribution. Arbeitnow is disabled by default because its general terms restrict commercial use; enable it only after obtaining clear permission.
+- Remotive advises a maximum of four API reads per day and delays public API listings by 24 hours. The six-hour cadence enforces that limit. Do not shorten it or add manual polling loops.
+- The default country profile is `IR`, configurable with `AIC_SCOUT_COUNTRY_CODE`. A listing is marked `ELIGIBLE` only when it explicitly includes the owner country; `Remote` and `Worldwide` alone are not proof. Otherwise eligibility remains `UNKNOWN`.
+- `LIVE` means the configured LLM returned an assessment for the discovered batch. Without both `LLM_API_KEY` and `LLM_DEFAULT_MODEL`, the scan is marked `DEMO` and uses role/skill keyword rules only. `MIXED` means some listings used LLM analysis and others used fallback screening. The first scheduled run fetched 13 public listings and stored 3 matching leads in DEMO mode.
+- Check `/api/v1/scout/status` in the authenticated Core API, or the AI Opportunity Scout panel in the dashboard. `/api/v1/scout/runs` returns recent run records. `POST /api/v1/scout/run` manually triggers a scan but respects the cooldown.
+- A listing is only a lead. It is not proof of hiring legitimacy, payment reliability, legal country eligibility or a confirmed payout. The owner must inspect all of these before verification or approval.
+
 ## Opportunity workflow
 
-1. Add a manually sourced client/project brief.
-2. Wait for the analysis task and inspect its output.
-3. Draft the proposal; review and submit it yourself through the permitted channel.
-4. Record official terms and payout evidence in Research.
-5. Complete Verification. It fails unless independent payout evidence, official terms URL, eligible country, terms review, zero required capital and risk <=40 are present.
-6. Record a scope review/sandbox POC/dry-run.
-7. Request owner acceptance only when the opportunity reaches TESTED.
-8. Accept/reject in Approvals.
-9. Convert accepted opportunity to a client Project.
-10. Manage tasks and record actual income/expenses.
+1. Review automatically discovered leads in Opportunities. Adding a manual client/project brief is optional.
+2. Open the original listing, check its terms and assess whether the work is genuinely available to you.
+3. Run or inspect project analysis to review fit, scope, risks and expected effort.
+4. Draft a proposal; review it for accuracy and submit it yourself through the permitted channel.
+5. Record official terms and payout evidence in Research.
+6. Complete Verification. It fails unless independent payout evidence, official terms URL, eligible country, terms review, zero required capital and risk <=40 are present.
+7. Record a scope review/sandbox POC/dry-run.
+8. Request owner acceptance only when the opportunity reaches TESTED.
+9. Accept/reject in Approvals.
+10. Convert an accepted opportunity to a client Project, then manage tasks and record actual income/expenses.
 
 ## Safety posture
 

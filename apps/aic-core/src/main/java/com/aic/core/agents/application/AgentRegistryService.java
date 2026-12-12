@@ -86,8 +86,15 @@ public class AgentRegistryService {
             String inputSchema, String outputSchema, String tools, String permissions,
             int timeout, int concurrency, int maxTokens, String modelTier, boolean workflowAvailable) {
         try {
+            Map<String,Object> effectiveConfig = jsonMap(config);
+            var profiles = jdbc.queryForList("SELECT profile_version,guidance_json::text AS guidance_json FROM aic_agent_behavior_profiles WHERE agent_key=?", key);
+            if (!profiles.isEmpty()) {
+                Map<String,Object> learning = jsonMap(String.valueOf(profiles.getFirst().get("guidance_json")));
+                learning.put("profileVersion", ((Number) profiles.getFirst().get("profile_version")).intValue());
+                effectiveConfig.put("learningProfile", learning);
+            }
             return new AgentDefinition(key, name, department, role, enabled, status, version, workflow,
-                jsonMap(config), jsonMap(inputSchema), jsonMap(outputSchema),
+                effectiveConfig, jsonMap(inputSchema), jsonMap(outputSchema),
                 mapper.readValue(tools, new TypeReference<>() {}),
                 jsonMap(permissions), timeout, concurrency, maxTokens, modelTier, workflowAvailable);
         } catch (Exception ex) {

@@ -70,6 +70,11 @@ public class AgentRuntimeClient {
             .body(message).retrieve().body(Map.class);
     }
 
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> researchOpportunity(Map<String, Object> payload) {
+        return client.post().uri("/v1/research/opportunity").body(payload).retrieve().body(Map.class);
+    }
+
     public Map<String, Object> discover(Map<String, Object> payload) {
         try {
             List<String> query = new ArrayList<>();
@@ -82,6 +87,10 @@ public class AgentRuntimeClient {
             query.add("countryCode=" + encode(String.valueOf(payload.getOrDefault("countryCode", "IR"))));
             query.add("minFitScore=" + encode(String.valueOf(payload.getOrDefault("minFitScore", 40))));
             query.add("maxCandidates=" + encode(String.valueOf(payload.getOrDefault("maxCandidates", 30))));
+            Object sources = payload.get("sourceKeys");
+            if (sources instanceof Iterable<?> values) {
+                for (Object source : values) query.add("sourceKeys=" + encode(String.valueOf(source)));
+            }
             String target = baseUrl + "/v1/scout/discover?" + String.join("&", query);
             HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(target))

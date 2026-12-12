@@ -55,3 +55,50 @@ def test_execution_specialist_never_performs_external_side_effects():
 def test_unknown_workflow_is_rejected():
     with pytest.raises(ValueError, match="Unknown agent workflow"):
         execute_agent_workflow(message("UNREGISTERED", "UNKNOWN", {}))
+
+
+def test_strategy_scoring_uses_versioned_automatic_learning_profile():
+    from app.agent_workflows import execute_agent_workflow
+
+    result = execute_agent_workflow({
+        "messageId": "learning-test",
+        "correlationId": "learning-test",
+        "agentKey": "STRATEGY_AGENT",
+        "agentVersion": 1,
+        "workflowKey": "STRATEGY_SCORING",
+        "config": {
+            "learningProfile": {
+                "profileVersion": 3,
+                "strategyWeights": {"fit": 0.55, "risk": 0.45, "effortPenalty": 25},
+                "rules": ["Prioritize lower-risk opportunities."],
+            }
+        },
+        "input": {"candidates": [{"id": "a", "fitScore": 90, "riskScore": 80, "estimatedHours": 10}]},
+    })
+
+    assert result["result"]["learningProfileVersion"] == 3
+    assert result["result"]["weightsApplied"]["fit"] == 0.55
+    assert result["result"]["weightsApplied"]["risk"] == 0.45
+
+
+def test_learning_profile_makes_discovery_and_evidence_gates_more_conservative():
+    from app.agent_workflows import execute_agent_workflow
+
+    base = {
+        "messageId": "bounded-learning",
+        "correlationId": "bounded-learning",
+        "agentVersion": 1,
+        "config": {"learningProfile": {"profileVersion": 4,
+            "strategyWeights": {"fit": 0.55, "risk": 0.45, "effortPenalty": 25},
+            "rules": ["Prioritize lower-risk opportunities and require stronger evidence before recommending execution."]}},
+    }
+    discovery = execute_agent_workflow({**base, "agentKey": "OPPORTUNITY_SCOUT_AGENT", "workflowKey": "OPPORTUNITY_DISCOVERY",
+        "input": {"countryCode": "IR", "profileSkills": ["Java"], "maxCandidates": 80}})
+    assert discovery["result"]["searchPlan"]["maxCandidates"] == 20
+    assert discovery["result"]["learningProfileVersion"] == 4
+
+    verification = execute_agent_workflow({**base, "agentKey": "VALIDATION_AGENT", "workflowKey": "EVIDENCE_VERIFICATION",
+        "input": {"evidence": {"officialTermsReviewed": True, "payoutEvidenceVerified": True,
+            "countryEligible": True, "capitalRequirementChecked": True, "riskScore": 55}}})
+    assert verification["result"]["riskThreshold"] == 50
+    assert verification["result"]["decision"] == "HOLD"

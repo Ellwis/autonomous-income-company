@@ -381,3 +381,70 @@ def test_scout_endpoint_accepts_query_parameters_when_request_body_is_empty(monk
     assert captured["min_fit_score"] == 45
     assert captured["max_candidates"] == 40
     assert response.json()["executionEnabled"] is False
+
+
+def test_core_source_allowlist_overrides_environment_defaults(monkeypatch):
+    monkeypatch.setenv("AIC_SCOUT_ARBEITNOW_ENABLED", "false")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    with _mock_client() as client:
+        result = discover_opportunities(
+            client=client,
+            profile_skills=["Java", "Spring Boot", "React", "TypeScript"],
+            min_fit_score=40,
+            max_candidates=20,
+            enabled_sources=["ARBEITNOW"],
+        )
+    assert result["sources"]["ARBEITNOW"]["status"] == "OK"
+    assert result["sources"]["REMOTIVE"]["status"] == "DISABLED"
+    assert {candidate["sourceName"] for candidate in result["candidates"]} == {"ARBEITNOW"}
+
+
+def test_scout_collects_himalayas_and_remoteok_with_required_attribution(monkeypatch):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "himalayas.app":
+            return httpx.Response(200, json={"jobs": [{
+                "guid": "https://himalayas.app/companies/example/jobs/java-spring-developer",
+                "applicationLink": "https://himalayas.app/companies/example/jobs/java-spring-developer",
+                "title": "Java Spring Boot Developer",
+                "companyName": "Example Systems",
+                "description": "Build Java Spring Boot REST APIs with PostgreSQL and Docker.",
+                "locationRestrictions": ["Worldwide"],
+                "timezoneRestrictions": [],
+                "expiryDate": 1799700000,
+                "pubDate": 1799650000,
+                "employmentType": "Contract",
+                "categories": ["Software Development"],
+                "pubDate": "2026-12-11T10:00:00Z",
+            }]})
+        if request.url.host == "remoteok.com":
+            return httpx.Response(200, json=[{"legal": "Credit Remote OK and link to each job."}, {
+                "id": "9001",
+                "position": "React TypeScript Frontend Developer",
+                "company": "Example UI",
+                "description": "Build a React TypeScript frontend and integrate REST APIs.",
+                "url": "https://remoteok.com/remote-jobs/react-typescript-frontend-developer-9001",
+                "apply_url": "https://remoteok.com/remote-jobs/react-typescript-frontend-developer-9001",
+                "tags": ["react", "typescript"],
+                "date": "2026-12-11T10:00:00Z",
+                "location": "Worldwide",
+            }])
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = discover_opportunities(
+            client=client,
+            profile_skills=["Java", "Spring Boot", "React", "TypeScript"],
+            min_fit_score=30,
+            max_candidates=20,
+            enabled_sources=["HIMALAYAS", "REMOTEOK"],
+        )
+
+    assert {item["sourceName"] for item in result["candidates"]} == {"HIMALAYAS", "REMOTEOK"}
+    for item in result["candidates"]:
+        assert item["metadata"]["attributionRequired"] is True
+        assert item["metadata"]["applicationLink"].startswith("https://")
+    himalayas = next(item for item in result["candidates"] if item["sourceName"] == "HIMALAYAS")
+    assert himalayas["metadata"]["countryEligibility"] == "ELIGIBLE"
+    assert himalayas["publishedAt"] is not None

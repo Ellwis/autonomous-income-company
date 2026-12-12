@@ -4,6 +4,21 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 
+def _learning_profile(data: dict[str, Any]) -> dict[str, Any]:
+    value = data.get("learningProfile", {})
+    return value if isinstance(value, dict) else {}
+
+
+def _learning_rules(data: dict[str, Any]) -> list[str]:
+    rules = _learning_profile(data).get("rules", [])
+    return [str(rule)[:500] for rule in rules if str(rule).strip()][:5] if isinstance(rules, list) else []
+
+
+def _learning_metadata(data: dict[str, Any]) -> dict[str, Any]:
+    profile = _learning_profile(data)
+    return {"learningProfileVersion": profile.get("profileVersion"), "learningGuidanceApplied": _learning_rules(data)} if profile else {}
+
+
 def _ceo_planning(data: dict[str, Any]) -> dict[str, Any]:
     goal = str(data.get("goal", "")).strip()
     if not goal:
@@ -16,22 +31,31 @@ def _ceo_planning(data: dict[str, Any]) -> dict[str, Any]:
             {"owner": "STRATEGY_AGENT", "action": "Compare expected value, risk and effort"},
         ],
         "approvalRequired": True,
+        **_learning_metadata(data),
     }
 
 
 def _opportunity_discovery(data: dict[str, Any]) -> dict[str, Any]:
     skills = [str(item).strip() for item in data.get("profileSkills", []) if str(item).strip()]
     country = str(data.get("countryCode", "IR")).upper()
+    profile = _learning_profile(data)
+    weights = profile.get("strategyWeights", {}) if isinstance(profile, dict) else {}
+    risk_focused = float(weights.get("risk", 0.35)) >= 0.45
+    max_candidates = min(100, max(1, int(data.get("maxCandidates", 30))))
+    if risk_focused:
+        max_candidates = min(max_candidates, 20)
     return {
         "searchPlan": {
             "approvedSourcesOnly": True,
             "countryCode": country,
             "skillFilters": skills[:40],
-            "maxCandidates": min(100, max(1, int(data.get("maxCandidates", 30)))),
+            "maxCandidates": max_candidates,
+            "riskFocused": risk_focused,
         },
         "candidates": [],
         "executionEnabled": False,
         "note": "This specialist produces a discovery plan; approved connectors perform retrieval.",
+        **_learning_metadata(data),
     }
 
 
@@ -49,12 +73,16 @@ def _research_synthesis(data: dict[str, Any]) -> dict[str, Any]:
         gaps.append("No source evidence was supplied.")
     if not any(item["url"].startswith("https://") for item in normalized):
         gaps.append("No HTTPS source URL is available for provenance review.")
+    if any("primary source" in rule.lower() or "acceptance criteria" in rule.lower() for rule in _learning_rules(data)):
+        if not any(item["url"].startswith("https://") and any(token in item["publisher"].lower() for token in ("official", "company", "provider")) for item in normalized):
+            gaps.append("Learned quality rule: obtain a primary company/provider source before treating claims as corroborated.")
     return {
         "subject": str(data.get("subject", "")),
         "findings": normalized,
         "evidenceGaps": gaps,
         "sourceCount": len(normalized),
         "recommendation": "Verify claims against primary sources before making a decision.",
+        **_learning_metadata(data),
     }
 
 
@@ -69,12 +97,16 @@ def _evidence_verification(data: dict[str, Any]) -> dict[str, Any]:
         "capitalRequirementChecked": bool(evidence.get("capitalRequirementChecked")),
     }
     risk = min(100, max(0, int(evidence.get("riskScore", 100))))
-    passed = all(checks.values()) and risk < 60
+    weights = _learning_profile(data).get("strategyWeights", {})
+    risk_threshold = 50 if float(weights.get("risk", 0.35)) >= 0.45 else 60
+    passed = all(checks.values()) and risk < risk_threshold
     return {
         "decision": "PASS" if passed else "HOLD",
         "checks": [{"name": key, "passed": value} for key, value in checks.items()],
         "riskScore": risk,
+        "riskThreshold": risk_threshold,
         "reason": "Evidence gates passed." if passed else "Missing evidence or elevated risk requires owner review.",
+        **_learning_metadata(data),
     }
 
 
@@ -82,6 +114,13 @@ def _strategy_scoring(data: dict[str, Any]) -> dict[str, Any]:
     candidates = data.get("candidates", [])
     if not isinstance(candidates, list):
         raise ValueError("Strategy candidates must be a list")
+    profile = data.get("learningProfile", {})
+    weights = profile.get("strategyWeights", {}) if isinstance(profile, dict) else {}
+    fit_weight = min(0.8, max(0.4, float(weights.get("fit", 0.65))))
+    risk_weight = min(0.6, max(0.2, float(weights.get("risk", 0.35))))
+    total_weight = fit_weight + risk_weight
+    fit_weight, risk_weight = fit_weight / total_weight, risk_weight / total_weight
+    effort_penalty = min(30.0, max(0.0, float(weights.get("effortPenalty", 20))))
     ranked = []
     for candidate in candidates:
         if not isinstance(candidate, dict):
@@ -89,11 +128,14 @@ def _strategy_scoring(data: dict[str, Any]) -> dict[str, Any]:
         fit = min(100, max(0, int(candidate.get("fitScore", 0))))
         risk = min(100, max(0, int(candidate.get("riskScore", 100))))
         hours = max(1.0, float(candidate.get("estimatedHours", 1)))
-        score = round((fit * 0.65) + ((100 - risk) * 0.35) - min(20, hours / 10), 2)
+        score = round((fit * fit_weight) + ((100 - risk) * risk_weight) - min(effort_penalty, hours / 10), 2)
         ranked.append({"candidateId": candidate.get("id"), "score": score, "fitScore": fit,
                        "riskScore": risk, "estimatedHours": hours})
     ranked.sort(key=lambda item: item["score"], reverse=True)
-    return {"rankedCandidates": ranked, "strategy": "risk_adjusted_fit_per_effort"}
+    return {"rankedCandidates": ranked, "strategy": "risk_adjusted_fit_per_effort",
+            "learningProfileVersion": profile.get("profileVersion") if isinstance(profile, dict) else None,
+            "weightsApplied": {"fit": fit_weight, "risk": risk_weight, "effortPenalty": effort_penalty},
+            **_learning_metadata(data)}
 
 
 def _approval_gated_execution(data: dict[str, Any]) -> dict[str, Any]:
@@ -115,7 +157,9 @@ def _engineering_plan(data: dict[str, Any]) -> dict[str, Any]:
         "testPlan": ["Add a failing regression test", "Implement the smallest safe change",
                      "Run focused tests", "Run the full regression suite"],
         "risks": ["No production deployment", "Owner review required before merge or release"],
+        "learnedQualityChecks": _learning_rules(data),
         "filesModified": [],
+        **_learning_metadata(data),
     }
 
 
@@ -131,6 +175,8 @@ def _marketing_draft(data: dict[str, Any]) -> dict[str, Any]:
             {"channel": "social", "copy": f"Looking for a better way to solve this? Explore how {product} can help {audience}."},
         ],
         "published": False,
+        "learnedQualityChecks": _learning_rules(data),
+        **_learning_metadata(data),
     }
 
 
@@ -161,6 +207,7 @@ def _finance_analysis(data: dict[str, Any]) -> dict[str, Any]:
         },
         "warnings": ["Only supplied records are included; this is not a bank or wallet balance."],
         "moneyMoved": False,
+        **_learning_metadata(data),
     }
 
 
@@ -220,6 +267,10 @@ def execute_agent_workflow(message: dict[str, Any]) -> dict[str, Any]:
     input_data = message.get("input", {})
     if not isinstance(input_data, dict):
         raise ValueError("Agent message input must be an object")
+    config = message.get("config", {})
+    learning_profile = config.get("learningProfile", {}) if isinstance(config, dict) else {}
+    if isinstance(learning_profile, dict) and learning_profile:
+        input_data = {**input_data, "learningProfile": learning_profile}
     result = handler(input_data)
     return {
         "messageId": message.get("messageId"),

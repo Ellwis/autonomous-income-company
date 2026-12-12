@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aic.core.agents.application.AgentRuntimeClient;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.UUID;
@@ -16,6 +17,9 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.when;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +35,7 @@ class OpportunityLifecycleIntegrationTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper mapper;
     @Autowired private JdbcTemplate jdbc;
+    @MockBean private AgentRuntimeClient runtime;
 
     private Map<String,Object> researchPayload(String platform, int capitalRequired) {
         return Map.ofEntries(
@@ -78,6 +83,14 @@ class OpportunityLifecycleIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(researchPayload("Manual client lead", 0))))
             .andExpect(status().isCreated());
 
+        for (String evidenceType : java.util.List.of("OFFICIAL_TERMS", "PAYOUT_PROOF", "ELIGIBILITY")) {
+            jdbc.update("""
+INSERT INTO aic_opportunity_evidence(id,opportunity_id,evidence_type,source_name,source_url,excerpt,verification_status,verification_note,verified_by,verified_at)
+                VALUES (?,?,?,?,?,?,'VERIFIED','Evidence independently reviewed for integration test.','owner@aic.test',now())""",
+                UUID.randomUUID(), opportunityId, evidenceType, "Official test source", "https://example.test/" + evidenceType.toLowerCase(),
+                "Official source evidence supporting the opportunity verification gate.");
+        }
+
         MvcResult verified = mockMvc.perform(post("/api/v1/opportunities/{id}/verify", opportunityId)
                 .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(
                     verificationPayload("Payout evidence, eligibility and zero-capital requirements were checked."))))
@@ -113,6 +126,28 @@ class OpportunityLifecycleIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(mapper.writeValueAsString(Map.of("clientName", "Test Client"))))
             .andExpect(status().isCreated());
+    }
+
+
+    @Test
+    @WithMockUser(username = "owner@aic.test", roles = "OWNER")
+    void independentResearchStoresAttributedSourcesAsUnverifiedEvidence() throws Exception {
+        UUID opportunityId=UUID.randomUUID();
+        jdbc.update("INSERT INTO aic_opportunities(id,title,description,source_name,source_url,status) VALUES (?,?,?,'HIMALAYAS',?,'DISCOVERED')",
+            opportunityId,"Java Spring Boot Developer","Build a Java Spring Boot REST API with PostgreSQL and Docker.","https://himalayas.app/jobs/example");
+        when(runtime.researchOpportunity(anyMap())).thenReturn(Map.of(
+            "status","COMPLETED","provider","TAVILY","query","official company payout and eligibility",
+            "findings",java.util.List.of(Map.of("title","Official careers page","url","https://example.com/careers","content","The official careers page describes the Java developer contract role.")),
+            "synthesis","Company identity found. Payment terms and Iran eligibility remain unknown.",
+            "verificationStatus","UNVERIFIED","ownerReviewRequired",true));
+        MvcResult result=mockMvc.perform(post("/api/v1/opportunities/{id}/research/auto",opportunityId)
+            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isOk()).andReturn();
+        JsonNode body=mapper.readTree(result.getResponse().getContentAsString());
+        org.assertj.core.api.Assertions.assertThat(body.get("evidenceAdded").asInt()).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(body.get("ownerReviewRequired").asBoolean()).isTrue();
+        org.assertj.core.api.Assertions.assertThat(jdbc.queryForObject("SELECT verification_status FROM aic_opportunity_evidence WHERE opportunity_id=?",String.class,opportunityId)).isEqualTo("UNVERIFIED");
+        org.assertj.core.api.Assertions.assertThat(jdbc.queryForObject("SELECT count(*) FROM aic_research_runs WHERE opportunity_id=?",Integer.class,opportunityId)).isEqualTo(1);
     }
 
     @Test

@@ -60,6 +60,8 @@ SCAM_SIGNALS = (
 ALLOWED_SOURCE_HOSTS = {
     "REMOTIVE": {"remotive.com", "www.remotive.com"},
     "ARBEITNOW": {"arbeitnow.com", "www.arbeitnow.com"},
+    "HIMALAYAS": {"himalayas.app", "www.himalayas.app"},
+    "REMOTEOK": {"remoteok.com", "www.remoteok.com"},
 }
 
 
@@ -227,7 +229,7 @@ def _candidate(
         "description": clean_description[:5000],
         "company": clean_company or None,
         "category": _category_for(" ".join([clean_title, " ".join(tag_values)])),
-        "publishedAt": _iso_timestamp(published_at, epoch=source_name == "ARBEITNOW"),
+        "publishedAt": _iso_timestamp(published_at, epoch=source_name in {"ARBEITNOW", "HIMALAYAS"}),
         "matchedSkills": matched,
         "titleMatchedSkills": title_matches,
         "metadata": {
@@ -301,6 +303,106 @@ def _collect_arbeitnow(client: httpx.Client, skills: list[str]) -> tuple[list[di
     return candidates, {"status": "OK", "fetched": len(jobs), "matched": len(candidates)}
 
 
+
+def _collect_himalayas(client: httpx.Client, skills: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    normalized = {str(skill).strip().lower() for skill in skills}
+    queries: list[str] = []
+    if normalized & {"java", "spring", "spring boot", "kotlin"}:
+        queries.append("Java Spring Boot")
+    if normalized & {"react", "next.js", "nextjs", "typescript", "javascript"}:
+        queries.append("React TypeScript Next.js")
+    if normalized & {"node.js", "node", "nestjs", "express"}:
+        queries.append("Node.js NestJS")
+    if normalized & {"python", "django", "fastapi"}:
+        queries.append("Python FastAPI Django")
+    if not queries:
+        queries.append("remote software developer")
+    # Keep public no-key usage conservative: a few targeted queries, one page each, every six-hour Scout cycle.
+    jobs_by_guid: dict[str, dict[str, Any]] = {}
+    for query in queries[:4]:
+        response = client.get("https://himalayas.app/jobs/api/search", params={
+            "q": query, "country": "IR", "sort": "relevant", "page": 1,
+        })
+        response.raise_for_status()
+        payload = response.json()
+        jobs = payload.get("jobs", []) if isinstance(payload, dict) else []
+        for job in jobs if isinstance(jobs, list) else []:
+            if isinstance(job, dict) and job.get("guid"):
+                jobs_by_guid[str(job["guid"])] = {**job, "_aicSearchQuery": query}
+
+    candidates: list[dict[str, Any]] = []
+    for job in jobs_by_guid.values():
+        locations = job.get("locationRestrictions") or []
+        timezones = job.get("timezoneRestrictions") or []
+        expiry = job.get("expiryDate")
+        if expiry:
+            try:
+                if datetime.fromtimestamp(int(expiry), tz=timezone.utc) <= datetime.now(timezone.utc):
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                continue
+        tags = [*(job.get("categories") or []), *(job.get("parentCategories") or [])]
+        salary = "Not disclosed"
+        if job.get("minSalary") is not None or job.get("maxSalary") is not None:
+            salary = f"{job.get('minSalary') or '—'} - {job.get('maxSalary') or '—'} {job.get('currency') or ''} / {job.get('salaryPeriod') or 'annual'}"
+        item = _candidate(
+            source_name="HIMALAYAS", external_id=job.get("guid"), title=job.get("title"),
+            description=job.get("description") or job.get("excerpt"), url=job.get("guid") or job.get("applicationLink"),
+            company=job.get("companyName"), published_at=job.get("pubDate"),
+            location=", ".join(str(value) for value in locations[:10]) or "Remote; verify timezone restrictions",
+            employment_type=job.get("employmentType"), salary=salary, tags=tags,
+            remote=True, profile_skills=skills,
+        )
+        if item:
+            # The API terms require the applicationLink to be used unchanged for every Apply action.
+            item["metadata"]["applicationLink"] = str(job.get("applicationLink") or "")
+            item["metadata"]["attributionRequired"] = True
+            item["metadata"]["expiryDate"] = expiry
+            item["metadata"]["searchQuery"] = job.get("_aicSearchQuery")
+            item["metadata"]["countryRestrictions"] = [str(value).upper() for value in locations]
+            item["metadata"]["timezoneRestrictions"] = [str(value) for value in timezones]
+            location_values = {str(value).strip().upper() for value in locations}
+            timezone_values = {str(value).strip().upper().replace(" ", "") for value in timezones}
+            iran_offsets = {"UTC+03:30", "UTC+3:30", "+03:30", "+3:30", "3.5", "+3.5"}
+            if locations and "IR" not in location_values and "IRAN" not in location_values and "WORLDWIDE" not in location_values:
+                item["metadata"]["countryEligibility"] = "INELIGIBLE"
+            elif timezones and not (timezone_values & iran_offsets):
+                item["metadata"]["countryEligibility"] = "INELIGIBLE"
+            elif not timezones and (not locations or "IR" in location_values or "IRAN" in location_values or "WORLDWIDE" in location_values):
+                item["metadata"]["countryEligibility"] = "ELIGIBLE"
+            elif timezone_values & iran_offsets:
+                item["metadata"]["countryEligibility"] = "ELIGIBLE"
+            else:
+                item["metadata"]["countryEligibility"] = "UNKNOWN"
+            candidates.append(item)
+    return candidates, {"status": "OK", "queries": queries[:4], "fetched": len(jobs_by_guid),
+                       "matched": len(candidates), "attributionRequired": True}
+
+
+def _collect_remoteok(client: httpx.Client, skills: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    response = client.get("https://remoteok.com/api")
+    response.raise_for_status()
+    payload = response.json()
+    jobs = payload[1:] if isinstance(payload, list) and payload and isinstance(payload[0], dict) and "legal" in payload[0] else payload
+    candidates: list[dict[str, Any]] = []
+    for job in jobs if isinstance(jobs, list) else []:
+        if not isinstance(job, dict):
+            continue
+        tags = job.get("tags") or []
+        item = _candidate(
+            source_name="REMOTEOK", external_id=job.get("id"), title=job.get("position"),
+            description=job.get("description"), url=job.get("url"), company=job.get("company"),
+            published_at=job.get("date"), location=job.get("location") or "Remote; verify country restrictions",
+            employment_type="Remote listing", salary=(f"{job.get('salary_min')} - {job.get('salary_max')}" if job.get("salary_min") or job.get("salary_max") else "Not disclosed"),
+            tags=tags, remote=True, profile_skills=skills,
+        )
+        if item:
+            item["metadata"]["applicationLink"] = _canonical_url(job.get("apply_url") or job.get("url"))
+            item["metadata"]["attributionRequired"] = True
+            candidates.append(item)
+    return candidates, {"status": "OK", "fetched": len(jobs) if isinstance(jobs, list) else 0, "matched": len(candidates), "attributionRequired": True}
+
+
 def _deterministic_assessment(candidate: dict[str, Any]) -> dict[str, Any]:
     matches = candidate["matchedSkills"]
     title_matches = candidate.get("titleMatchedSkills", [])
@@ -308,9 +410,12 @@ def _deterministic_assessment(candidate: dict[str, Any]) -> dict[str, Any]:
     text = f"{candidate['title']} {candidate['description']}".lower()
     red_flags = [signal for signal in SCAM_SIGNALS if signal in text]
     risk = min(95, 20 + len(red_flags) * 25)
+    source_eligibility = str(candidate.get("metadata", {}).get("countryEligibility", "UNKNOWN")).upper()
+    if source_eligibility not in {"ELIGIBLE", "INELIGIBLE", "UNKNOWN"}:
+        source_eligibility = "UNKNOWN"
     summary = (
         "Keyword-based screening only. Configure an LLM provider for semantic opportunity ranking. "
-        "Country eligibility is UNKNOWN until reviewed against the original listing and official terms."
+        "Country eligibility is source-derived where the feed provides explicit restrictions; official terms still require review."
     )
     return {
         "fitScore": score,
@@ -321,10 +426,10 @@ def _deterministic_assessment(candidate: dict[str, Any]) -> dict[str, Any]:
         "redFlags": red_flags,
         "summary": summary,
         "recommendation": "Open the original listing and manually confirm eligibility, terms and payment conditions.",
-        "countryEligibility": "UNKNOWN",
+        "countryEligibility": source_eligibility,
         "humanReviewRequired": True,
         "provider": "deterministic-demo",
-        "recommended": score >= 45 and risk < 85,
+        "recommended": score >= 45 and risk < 85 and source_eligibility != "INELIGIBLE",
     }
 
 
@@ -409,6 +514,7 @@ def discover_opportunities(
     min_fit_score: int = 40,
     max_candidates: int = 30,
     country_code: str = "IR",
+    enabled_sources: list[str] | None = None,
 ) -> dict[str, Any]:
     skills = _profile_skills(profile_skills)
     normalized_country = str(country_code or "IR").strip().upper()
@@ -425,12 +531,17 @@ def discover_opportunities(
     sources: dict[str, dict[str, Any]] = {}
     collected: list[dict[str, Any]] = []
     try:
+        selected_sources = {str(value).strip().upper() for value in enabled_sources} if enabled_sources is not None else None
         for name, collector, setting in (
             ("REMOTIVE", _collect_remotive, "AIC_SCOUT_REMOTIVE_ENABLED"),
             ("ARBEITNOW", _collect_arbeitnow, "AIC_SCOUT_ARBEITNOW_ENABLED"),
+            ("HIMALAYAS", _collect_himalayas, "AIC_SCOUT_HIMALAYAS_ENABLED"),
+            ("REMOTEOK", _collect_remoteok, "AIC_SCOUT_REMOTEOK_ENABLED"),
         ):
             default_enabled = "false" if name == "ARBEITNOW" else "true"
-            if os.getenv(setting, default_enabled).strip().lower() in {"0", "false", "no", "off"}:
+            registry_disabled = selected_sources is not None and name not in selected_sources
+            env_disabled = selected_sources is None and os.getenv(setting, default_enabled).strip().lower() in {"0", "false", "no", "off"}
+            if registry_disabled or env_disabled:
                 sources[name] = {"status": "DISABLED", "fetched": 0, "matched": 0}
                 continue
             try:

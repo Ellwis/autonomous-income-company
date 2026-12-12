@@ -37,11 +37,12 @@ class AgentRuntimeClientTest {
                 "profileSkills", List.of("Java", "Spring Boot"),
                 "countryCode", "IR",
                 "minFitScore", 45,
-                "maxCandidates", 40
+                "maxCandidates", 40,
+                "sourceKeys", List.of("REMOTIVE")
             ));
 
             assertThat(requestBody.get()).isEmpty();
-            assertThat(query.get()).contains("profileSkills=Java", "profileSkills=Spring+Boot", "countryCode=IR");
+            assertThat(query.get()).contains("profileSkills=Java", "profileSkills=Spring+Boot", "countryCode=IR", "sourceKeys=REMOTIVE");
             assertThat(response).containsEntry("mode", "demo");
             assertThat(response.get("candidates")).isEqualTo(List.of());
         } finally {

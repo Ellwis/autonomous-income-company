@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -37,6 +39,8 @@ class OpportunityScoutServiceTest {
             true, 21_600_000, 45, 40, "IR", "Java,Spring Boot,React"
         );
         when(jdbc.update(contains("INSERT INTO aic_scout_runs"), any(Object[].class))).thenReturn(1);
+        when(jdbc.queryForList(contains("SELECT source_key FROM aic_opportunity_sources"), eq(String.class)))
+            .thenReturn(List.of("REMOTIVE"));
         when(jdbc.queryForMap(contains("SELECT * FROM aic_scout_runs WHERE id=?"), any(Object[].class)))
             .thenReturn(Map.of("status", "COMPLETED", "candidates_new", 1));
     }
@@ -78,6 +82,7 @@ class OpportunityScoutServiceTest {
 
         assertThat(result.get("status")).isEqualTo("COMPLETED");
         verify(jdbc).update(contains("INSERT INTO aic_opportunities"), any(Object[].class));
+        verify(runtime).discover(argThat(payload -> List.of("REMOTIVE").equals(payload.get("sourceKeys"))));
         verify(audit).record(any(), contains("SCOUT_RUN_COMPLETED"), contains("SCOUT_RUN"), any(), anyMap());
         verify(notifications).notifyOwner(contains("AIC found 1"), any());
     }

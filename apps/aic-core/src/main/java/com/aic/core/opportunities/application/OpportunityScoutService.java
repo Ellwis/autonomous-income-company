@@ -26,7 +26,9 @@ public class OpportunityScoutService {
     private static final Logger log = LoggerFactory.getLogger(OpportunityScoutService.class);
     private static final Map<String, Set<String>> SOURCE_HOSTS = Map.of(
         "REMOTIVE", Set.of("remotive.com", "www.remotive.com"),
-        "ARBEITNOW", Set.of("arbeitnow.com", "www.arbeitnow.com")
+        "ARBEITNOW", Set.of("arbeitnow.com", "www.arbeitnow.com"),
+        "HIMALAYAS", Set.of("himalayas.app", "www.himalayas.app"),
+        "REMOTEOK", Set.of("remoteok.com", "www.remoteok.com")
     );
 
     private final JdbcTemplate jdbc;
@@ -96,11 +98,14 @@ public class OpportunityScoutService {
         }
 
         try {
+            List<String> approvedSources = jdbc.queryForList("SELECT source_key FROM aic_opportunity_sources WHERE enabled=TRUE AND terms_review_status='APPROVED' ORDER BY source_key", String.class);
+            if (approvedSources.isEmpty()) throw new IllegalStateException("No opportunity source is enabled with approved terms");
             Map<String, Object> response = runtime.discover(Map.of(
                 "profileSkills", profileSkills,
                 "countryCode", countryCode,
                 "minFitScore", minFitScore,
-                "maxCandidates", maxCandidates
+                "maxCandidates", maxCandidates,
+                "sourceKeys", approvedSources
             ));
             List<Map<String, Object>> candidates = candidateList(response.get("candidates"));
             int inserted = 0;
@@ -113,6 +118,12 @@ public class OpportunityScoutService {
             }
 
             Map<String, Object> sourceStats = objectMap(response.get("sources"));
+            for (var sourceEntry : sourceStats.entrySet()) {
+                Map<String,Object> stats = objectMap(sourceEntry.getValue());
+                String sourceStatus = String.valueOf(stats.getOrDefault("status", "UNKNOWN")).toUpperCase();
+                jdbc.update("UPDATE aic_opportunity_sources SET last_scan_at=now(),last_scan_status=?,updated_at=now() WHERE source_key=?",
+                    sourceStatus, sourceEntry.getKey().toUpperCase());
+            }
             String mode = switch (String.valueOf(response.get("mode")).toLowerCase()) {
                 case "live" -> "LIVE";
                 case "mixed" -> "MIXED";
@@ -159,10 +170,7 @@ public class OpportunityScoutService {
         response.put("nextRunIntervalHours", intervalMs / 3_600_000.0);
         response.put("profileSkills", profileSkills);
         response.put("countryCode", countryCode);
-        response.put("sources", Map.of(
-            "REMOTIVE", "ENABLED_PUBLIC_API",
-            "ARBEITNOW", "DISABLED_PENDING_COMMERCIAL_PERMISSION"
-        ));
+        response.put("sources", jdbc.queryForList("SELECT source_key,display_name,enabled,terms_review_status,last_scan_at,last_scan_status FROM aic_opportunity_sources ORDER BY source_key"));
         response.put("latestRun", jdbc.queryForList(
             "SELECT * FROM aic_scout_runs ORDER BY started_at DESC LIMIT 1"
         ).stream().findFirst().orElse(null));
