@@ -53,6 +53,21 @@ public class AgentRegistryController {
         return Map.of("data", agents.list());
     }
 
+    @GetMapping("/agent-activity")
+    public Map<String, Object> activity() {
+        return Map.of("data", jdbc.queryForList("""
+            SELECT a.agent_key, t.id AS task_id, t.task_type, t.status, t.created_at,
+                t.started_at, t.finished_at, t.error_message
+            FROM aic_agents a
+            JOIN LATERAL (
+                SELECT id, task_type, status, created_at, started_at, finished_at, error_message
+                FROM aic_agent_tasks WHERE agent_key=a.agent_key
+                ORDER BY CASE WHEN status IN ('RUNNING','QUEUED') THEN 0 ELSE 1 END, created_at DESC, id DESC
+                LIMIT 1
+            ) t ON TRUE
+            """));
+    }
+
     @GetMapping("/agent-registry/{agentKey}")
     public Map<String, Object> getAgent(@PathVariable String agentKey) {
         var agent = agents.get(agentKey);

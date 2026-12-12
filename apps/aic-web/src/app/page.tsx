@@ -85,6 +85,10 @@ export default function Home() {
   const [approvals, setApprovals] = useState<AnyRecord[]>([]);
   const [projects, setProjects] = useState<AnyRecord[]>([]);
   const [agents, setAgents] = useState<AnyRecord[]>([]);
+  const [agentRegistry, setAgentRegistry] = useState<Record<string, AnyRecord>>({});
+  const [agentActivity, setAgentActivity] = useState<Record<string, AnyRecord>>({});
+  const [agentResults, setAgentResults] = useState<Record<string, AnyRecord>>({});
+  const [showJobListings, setShowJobListings] = useState(false);
   const [tasks, setTasks] = useState<AnyRecord[]>([]);
   const [income, setIncome] = useState<AnyRecord[]>([]);
   const [expenses, setExpenses] = useState<AnyRecord[]>([]);
@@ -112,6 +116,53 @@ export default function Home() {
   const [newExpense, setNewExpense] = useState({ category: "TOOLS", description: "", amount: "", currency: "USD" });
   const [newWallet, setNewWallet] = useState({ walletAddress: "", chainId: "1", networkName: "Ethereum Mainnet", nativeSymbol: "ETH" });
   const [workItemDraft, setWorkItemDraft] = useState<Record<string, string>>({});
+
+  const visibleOpportunities = opportunities.filter((opportunity) =>
+    showJobListings || !["REMOTIVE", "HIMALAYAS", "REMOTEOK", "ARBEITNOW"].includes(opportunity.source_name)
+  );
+
+  const loadAgentResult = async (taskId: string) => {
+    try {
+      const task = await api<AnyRecord>(`/tasks/${taskId}`);
+      const result = task.result_json?.value ?? task.result_json;
+      const parsed = typeof result === "string" ? JSON.parse(result) : result;
+      setAgentResults((current) => ({ ...current, [taskId]: parsed || {} }));
+    } catch {
+      setError("Agent result unavailable");
+    }
+  };
+
+  useEffect(() => {
+    if (!authenticated || (tab !== "agents" && tab !== "opportunities")) return;
+    let active = true;
+    let pending = false;
+    const update = async () => {
+      if (pending) return;
+      pending = true;
+      const results = await Promise.allSettled([
+        api<AnyRecord>("/scout/status"),
+        ...(tab === "agents"
+          ? [api<AnyRecord>("/agent-registry"), api<AnyRecord>("/agent-activity")]
+          : [api<AnyRecord>("/opportunities?page=0&size=100")]),
+      ]);
+      pending = false;
+      if (!active) return;
+      if (results[0]?.status === "fulfilled") setScoutStatus(results[0].value);
+      if (tab === "agents") {
+        if (results[1]?.status === "fulfilled") {
+          setAgentRegistry(Object.fromEntries((results[1].value.data || []).map((agent: AnyRecord) => [agent.agentKey, agent])));
+        }
+        if (results[2]?.status === "fulfilled") {
+          setAgentActivity(Object.fromEntries((results[2].value.data || []).map((task: AnyRecord) => [task.agent_key, task])));
+        }
+      } else if (results[1]?.status === "fulfilled") {
+        setOpportunities(results[1].value.data || []);
+      }
+    };
+    void update();
+    const interval = window.setInterval(update, 8000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, [authenticated, tab]);
 
   const refresh = useCallback(async () => {
     const results = await Promise.allSettled([
@@ -590,21 +641,19 @@ MetaMask will open for final confirmation. This transaction may be irreversible.
           <div className="content-grid">
             <section className="panel">
               <div className="panel-head"><div><p className="eyebrow">AUTONOMOUS DISCOVERY</p><h3>AI Opportunity Scout</h3></div><Badge>{scoutStatus?.enabled ? "AUTO · EVERY 6 HOURS" : "SCHEDULE DISABLED"}</Badge></div>
-              <p className="muted tiny">Scout checks public APIs, filters remote technical roles against the configured skill profile, ranks them and stores new leads. Every listing keeps its original source link.</p>
+              <p className="muted tiny">Scout checks public repositories for open contributions with an advertised reward.</p>
               <div className="scout-stats">
                 <div><small>Last scan</small><strong>{scoutStatus?.latestRun?.started_at ? date(scoutStatus.latestRun.started_at) : "Not run yet"}</strong></div>
                 <div><small>Last result</small><strong>{scoutStatus?.latestRun ? `${label(scoutStatus.latestRun.status)} · ${Number(scoutStatus.latestRun.candidates_new || 0)} new` : "Waiting for first scan"}</strong></div>
                 <div><small>Screening mode</small><strong>{label(scoutStatus?.latestRun?.mode || "Awaiting first run")}</strong></div>
               </div>
               <button className="primary full" onClick={runOpportunityScout} disabled={busy}>◎ Run opportunity scan now</button>
-              <p className="muted tiny">Active public feeds: <a href="https://remotive.com" target="_blank" rel="noreferrer">Remotive</a>, <a href="https://himalayas.app" target="_blank" rel="noreferrer">Himalayas</a> and <a href="https://remoteok.com" target="_blank" rel="noreferrer">Remote OK</a>. Each listing keeps its attribution and original application link. Arbeitnow remains disabled until its terms are approved.</p>
               <p className="muted tiny">Country profile: {scoutStatus?.countryCode || "IR"} · Eligibility stays UNKNOWN unless the listing explicitly confirms it.</p>
               <div className="panel-subhead"><strong>Connected opportunity sources</strong><small>{opportunitySources.filter((source)=>source.enabled && source.terms_review_status === "APPROVED").length} active / {opportunitySources.length} registered</small></div>
               <div className="list">{opportunitySources.map((source)=><div className="list-row" key={source.source_key}>
-                <span><strong>{source.display_name}</strong><small>{label(source.connector_key)} · {label(source.terms_review_status)}</small></span>
-                <span className={source.enabled ? "positive" : "muted"}>{source.enabled ? "Active" : source.terms_review_status === "REJECTED" ? "Restricted" : "Awaiting access"}</span>
+                <span><strong>{source.display_name}</strong><small>{source.source_key === "GITHUB_BOUNTIES" ? "Public contributions" : label(source.connector_key)} · {label(source.terms_review_status)}</small></span>
+                <span className={source.enabled ? "positive" : "muted"}>{source.enabled ? "Active" : source.terms_review_status === "REJECTED" ? "Restricted" : source.terms_review_status === "APPROVED" ? "Disabled" : "Awaiting access"}</span>
               </div>)}</div>
-              <div className="notice-box">Himalayas and Remote OK are connected through their public APIs and must retain attribution links. Fiverr requires an approved developer application and OAuth credentials. Upwork and Freelancer.com are disabled because their official eligibility policies exclude people located in Iran.</div>
               <details className="workflow-details">
                 <summary>Manual opportunity intake (optional)</summary>
               <form className="stack" onSubmit={submitOpportunity}>
@@ -626,13 +675,16 @@ MetaMask will open for final confirmation. This transaction may be irreversible.
               </details>
             </section>
             <section className="panel">
-              <div className="panel-head"><div><p className="eyebrow">OPPORTUNITY PIPELINE</p><h3>{opportunities.length} opportunities</h3></div></div>
-              {opportunities.length === 0 ? <Empty text="The Scout has not found any matching leads yet. Run a scan or wait for the next scheduled check."/> :
-                <div className="opportunity-list">{opportunities.map((o) => <article className="opportunity-card" key={o.id}>
+              <div className="panel-head"><div><p className="eyebrow">OPPORTUNITY PIPELINE</p><h3>{visibleOpportunities.length} opportunities</h3></div></div>
+              <label className="tiny muted"><input type="checkbox" checked={showJobListings} onChange={(event) => setShowJobListings(event.target.checked)}/> Include previous job listings</label>
+              {visibleOpportunities.length === 0 ? <Empty text="The Scout has not found any matching leads yet. Run a scan or wait for the next scheduled check."/> :
+                <div className="opportunity-list">{visibleOpportunities.map((o) => <article className="opportunity-card" key={o.id}>
                   <div className="card-title-row"><h4>{o.title}</h4><Badge>{label(o.status)}</Badge></div>
                   <p className="muted clamp">{o.description}</p>
-                  <div className="tag-row"><span>{label(o.source_name)}</span><span>{label(o.category)}</span>{o.source_company && <span>{o.source_company}</span>}{o.source_location && <span>{o.source_location}</span>}{o.source_employment_type && <span>{o.source_employment_type}</span>}{o.source_salary && <span>{o.source_salary}</span>}{o.budget_max && <span>Budget up to {money(o.budget_max,o.currency)}</span>}</div>
-                  {o.discovery_summary && <p className="muted tiny">{o.discovery_summary}</p>}
+                  <div className="tag-row"><span>{label(o.source_name)}</span><span>{label(o.category)}</span>{o.source_company && <span>{o.source_company}</span>}{o.source_location && <span>{o.source_location}</span>}{o.source_employment_type && <span>{o.source_employment_type}</span>}{o.source_salary && <span>{o.source_name === "GITHUB_BOUNTIES" ? "Advertised reward: " : ""}{o.source_salary}</span>}{o.budget_max && <span>Budget up to {money(o.budget_max,o.currency)}</span>}</div>
+                  {o.source_name === "GITHUB_BOUNTIES" && o.status !== "REJECTED" ?
+                    <p className="muted tiny">Rewards are unverified until the sponsor, eligibility and payout method are confirmed.</p> :
+                    o.discovery_summary && <p className="muted tiny">{o.discovery_summary}</p>}
                   {o.source_country_eligibility && <div className="tag-row"><span>Country eligibility: {label(o.source_country_eligibility)}</span></div>}
                   {o.fit_score != null && <div className="scores"><span>Fit <b>{o.fit_score}/100</b></span><span>Risk <b>{o.risk_score}/100</b></span>{o.estimated_hours != null && <span>Time <b>{o.estimated_hours}h</b></span>}</div>}
                   {o.source_url && <p className="tiny"><a href={o.source_url} target="_blank" rel="noopener noreferrer">Open original listing ↗</a> · Source: {label(o.source_name)}</p>}
@@ -873,10 +925,31 @@ MetaMask will open for final confirmation. This transaction may be irreversible.
           </>
         )}
 
-        {tab === "agents" && <section className="panel"><div className="panel-head"><div><p className="eyebrow">CONTROLLED AI WORKFORCE</p><h3>Agent registry</h3></div><Badge>Template-based</Badge></div>
-          <div className="agent-grid">{agents.map((a)=><article className="agent-card" key={a.agent_key}><div className="agent-icon">✳</div><div><h4>{a.name}</h4><small>{label(a.department)} · {a.agent_key}</small></div><Badge>{a.enabled?"Enabled":"Disabled"}</Badge><p className="muted">{a.role_description}</p><small className="muted">Mode: {a.mode} · No permission elevation</small></article>)}</div>
-          <div className="notice-box">Agent definitions are fixed templates in this release. Agents cannot create or grant themselves new permissions, increase budgets, or switch on external execution.</div>
+        {tab === "agents" && <section className="panel">
+          <div className="panel-head"><div><p className="eyebrow">{"CONTROLLED AI WORKFORCE"}</p><h3>{"Agent registry"}</h3></div>
+            <Badge>{Object.values(agentRegistry).filter((entry) => entry.enabled && entry.workflowAvailable).length} {"Workflows ready"}</Badge>
+          </div>
+          <div className="agent-grid">{agents.map((agent) => {
+            const entry = agentRegistry[agent.agent_key];
+            const activity = agentActivity[agent.agent_key];
+            const scan = agent.agent_key === "OPPORTUNITY_SCOUT_AGENT" ? scoutStatus?.latestRun : null;
+            const result = activity ? agentResults[activity.task_id] : null;
+            const status = !agent.enabled ? "Disabled" : activity ? label(activity.status) :
+              scan ? label(scan.status) : entry?.workflowAvailable ? "Workflow ready" : "Registered only";
+            return <article className="agent-card" key={agent.agent_key}>
+              <div><h4>{agent.name}</h4><small>{label(agent.department)}</small></div>
+              <Badge>{status}</Badge>
+              <p className="muted">{agent.role_description}</p>
+              {activity ? <small>{label(activity.task_type)} · {date(activity.finished_at || activity.started_at || activity.created_at)}</small>
+                : scan ? <small>{date(scan.completed_at || scan.started_at)} · {scan.candidates_new ?? 0} {"opportunities"}</small>
+                : <small className="muted">{"No recorded activity"}</small>}
+              {activity?.error_message && <small className="muted">{activity.error_message}</small>}
+              {activity?.status === "SUCCEEDED" && !result && <button className="secondary small" onClick={() => loadAgentResult(activity.task_id)}>{"Latest task result"}</button>}
+              {result && <details open><summary>{"Latest task result"}</summary><pre className="proposal-text">{JSON.stringify(result, null, 2)}</pre></details>}
+            </article>;
+          })}</div>
         </section>}
+
 
         {tab === "missions" && (
           <div className="content-grid">

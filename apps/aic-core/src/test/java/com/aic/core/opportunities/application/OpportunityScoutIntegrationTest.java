@@ -53,6 +53,7 @@ class OpportunityScoutIntegrationTest {
         analysis.put("provider", "deterministic-demo");
         analysis.put("recommended", true);
 
+        jdbc.update("UPDATE aic_opportunity_sources SET enabled=TRUE WHERE source_key='REMOTIVE'");
         Map<String, Object> candidate = new LinkedHashMap<>();
         candidate.put("sourceKey", "REMOTIVE:integration-test-1");
         candidate.put("sourceName", "REMOTIVE");

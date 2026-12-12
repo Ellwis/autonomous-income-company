@@ -62,6 +62,7 @@ ALLOWED_SOURCE_HOSTS = {
     "ARBEITNOW": {"arbeitnow.com", "www.arbeitnow.com"},
     "HIMALAYAS": {"himalayas.app", "www.himalayas.app"},
     "REMOTEOK": {"remoteok.com", "www.remoteok.com"},
+    "GITHUB_BOUNTIES": {"github.com"},
 }
 
 
@@ -403,6 +404,83 @@ def _collect_remoteok(client: httpx.Client, skills: list[str]) -> tuple[list[dic
     return candidates, {"status": "OK", "fetched": len(jobs) if isinstance(jobs, list) else 0, "matched": len(candidates), "attributionRequired": True}
 
 
+_REWARD = re.compile(
+    r"(?<![\w$])\$\s*[1-9]\d{0,5}(?:[.,]\d+)*\b|"
+    r"\b(?:[1-9]\d{0,5}(?:\.\d+)?|0\.\d*[1-9]\d*)\s+(?:USD|USDC|USDT|SOL|ETH)\b",
+    re.IGNORECASE,
+)
+_CONTRIBUTION = re.compile(
+    r"\b(documentation|readme|quickstart|tutorial|translations?|locali[sz]ation|"
+    r"accessibility|user interface|read-only|frontend|dashboard|ui|unit tests?)\b", re.IGNORECASE,
+)
+_EXCLUDED = re.compile(
+    r"\b(?:exploit\w*|vulnerabilit\w*|CVE(?:-\d+)?|penetration test\w*|"
+    r"bug bounty|security audit|attack\w*|phishing|credential\w*|"
+    r"mint tokens?|wallet signing|mainnet deploy\w*|staking|liquidity|"
+    r"pay gas|(?:entry|application) fee|payment required|upfront costs?|"
+    r"(?:claim|submit|register)\b[^.\n]{0,40}\bon[- ]chain|"
+    r"(?:[a-z_]+_)?mainnet\s*=\s*true)\b", re.IGNORECASE,
+)
+
+
+def _collect_github_bounties(client: httpx.Client, skills: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    response = client.get(
+        "https://api.github.com/search/issues",
+        params={"q": "is:issue is:open no:assignee label:bounty", "sort": "updated", "per_page": 40},
+        headers={"Accept": "application/vnd.github+json"},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("Unexpected GitHub issues response")
+    candidates = []
+    for issue in items:
+        if not isinstance(issue, dict) or issue.get("state") != "open" or issue.get("assignees") or issue.get("pull_request"):
+            continue
+        url = _canonical_url(issue.get("html_url"))
+        if not _is_source_url_allowed("GITHUB_BOUNTIES", url) or not re.fullmatch(r"/[\w.-]+/[\w.-]+/issues/[1-9]\d*", urlsplit(url).path):
+            continue
+        title = " ".join(str(issue.get("title") or "").split())[:300]
+        body = _plain_text(issue.get("body"))
+        labels = " ".join(str(entry.get("name", "")) for entry in issue.get("labels", []) if isinstance(entry, dict))
+        text = f"{title}\n{body}\n{labels}"
+        reward = _REWARD.search(title)
+        if not reward:
+            reward = next((match for line in str(issue.get("body") or "").splitlines()
+                           if re.search(r"\b(?:bounty|reward|payout|prize)\b", line, re.IGNORECASE)
+                           and (match := _REWARD.search(line))), None)
+        if (not title or len(body) < 20 or not reward or not _CONTRIBUTION.search(title)
+                or _EXCLUDED.search(text) or any(flag in text.lower() for flag in SCAM_SIGNALS)):
+            continue
+        matches = _skill_matches(text, skills)
+        currency_text = reward.group(0)
+        candidates.append({
+            "sourceKey": f"GITHUB_BOUNTIES:{urlsplit(url).path}",
+            "sourceName": "GITHUB_BOUNTIES",
+            "sourceUrl": url,
+            "title": title,
+            "description": body[:5000],
+            "company": "/".join(urlsplit(url).path.split("/")[1:3]),
+            "category": "SOFTWARE_DEVELOPMENT",
+            "publishedAt": _iso_timestamp(issue.get("created_at")),
+            "matchedSkills": matches,
+            "titleMatchedSkills": _skill_matches(title, skills),
+            "metadata": {
+                "location": "Eligibility not confirmed",
+                "employmentType": "Open-source contribution",
+                "salary": currency_text,
+                "advertisedReward": currency_text,
+                "countryEligibility": "UNKNOWN",
+                "payoutStatus": "UNVERIFIED",
+                "requiredCapital": "UNKNOWN",
+                "remote": True,
+            },
+        })
+    return candidates, {"status": "OK", "fetched": len(items), "matched": len(candidates),
+                        "incomplete": payload.get("incomplete_results") is True}
+
+
 def _deterministic_assessment(candidate: dict[str, Any]) -> dict[str, Any]:
     matches = candidate["matchedSkills"]
     title_matches = candidate.get("titleMatchedSkills", [])
@@ -410,6 +488,20 @@ def _deterministic_assessment(candidate: dict[str, Any]) -> dict[str, Any]:
     text = f"{candidate['title']} {candidate['description']}".lower()
     red_flags = [signal for signal in SCAM_SIGNALS if signal in text]
     risk = min(95, 20 + len(red_flags) * 25)
+    if candidate["sourceName"] == "GITHUB_BOUNTIES":
+        return {
+            "fitScore": min(90, 50 + len(matches) * 5),
+            "riskScore": 35,
+            "estimatedHours": None,
+            "matchedSkills": matches,
+            "redFlags": [],
+            "summary": "Public open-source contribution with an advertised reward. Payout, costs and eligibility are unverified.",
+            "recommendation": "Review the sponsor's terms, payout method and costs before preparing work.",
+            "countryEligibility": "UNKNOWN",
+            "humanReviewRequired": True,
+            "provider": "source-evidence",
+            "recommended": True,
+        }
     source_eligibility = str(candidate.get("metadata", {}).get("countryEligibility", "UNKNOWN")).upper()
     if source_eligibility not in {"ELIGIBLE", "INELIGIBLE", "UNKNOWN"}:
         source_eligibility = "UNKNOWN"
@@ -533,12 +625,13 @@ def discover_opportunities(
     try:
         selected_sources = {str(value).strip().upper() for value in enabled_sources} if enabled_sources is not None else None
         for name, collector, setting in (
+            ("GITHUB_BOUNTIES", _collect_github_bounties, "AIC_SCOUT_GITHUB_BOUNTIES_ENABLED"),
             ("REMOTIVE", _collect_remotive, "AIC_SCOUT_REMOTIVE_ENABLED"),
             ("ARBEITNOW", _collect_arbeitnow, "AIC_SCOUT_ARBEITNOW_ENABLED"),
             ("HIMALAYAS", _collect_himalayas, "AIC_SCOUT_HIMALAYAS_ENABLED"),
             ("REMOTEOK", _collect_remoteok, "AIC_SCOUT_REMOTEOK_ENABLED"),
         ):
-            default_enabled = "false" if name == "ARBEITNOW" else "true"
+            default_enabled = "false" if name in {"ARBEITNOW", "GITHUB_BOUNTIES"} else "true"
             registry_disabled = selected_sources is not None and name not in selected_sources
             env_disabled = selected_sources is None and os.getenv(setting, default_enabled).strip().lower() in {"0", "false", "no", "off"}
             if registry_disabled or env_disabled:
@@ -564,10 +657,13 @@ def discover_opportunities(
 
         unique = unique[:maximum]
         llm_configured = bool(os.getenv("LLM_API_KEY", "").strip() and os.getenv("LLM_DEFAULT_MODEL", "").strip())
-        llm_results = _llm_assessments(unique, skills, normalized_country) if llm_configured else None
+        jobs = [item for item in unique if item["sourceName"] != "GITHUB_BOUNTIES"]
+        llm_results = _llm_assessments(jobs, skills, normalized_country) if llm_configured and jobs else None
         assessed_keys = set((llm_results or {}).keys())
         all_keys = {item["sourceKey"] for item in unique}
         mode = "live" if all_keys and all_keys.issubset(assessed_keys) else ("mixed" if assessed_keys else "demo")
+        if not jobs and sources["GITHUB_BOUNTIES"]["status"] == "OK":
+            mode = "evidence"
         assessed: list[dict[str, Any]] = []
         rejected = 0
         for item in unique:

@@ -35,7 +35,8 @@ class OpportunityScoutServiceTest {
         audit = mock(AuditService.class);
         notifications = mock(NotificationService.class);
         scout = new OpportunityScoutService(
-            jdbc, runtime, audit, notifications, new ObjectMapper(),
+            jdbc, runtime, mock(com.aic.core.agents.application.AgentOrchestrator.class),
+            audit, notifications, new ObjectMapper(),
             true, 21_600_000, 45, 40, "IR", "Java,Spring Boot,React"
         );
         when(jdbc.update(contains("INSERT INTO aic_scout_runs"), any(Object[].class))).thenReturn(1);

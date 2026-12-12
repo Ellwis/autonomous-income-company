@@ -1,5 +1,6 @@
 package com.aic.core.opportunities.application;
 
+import com.aic.core.agents.application.AgentOrchestrator;
 import com.aic.core.agents.application.AgentRuntimeClient;
 import com.aic.core.notifications.application.NotificationService;
 import com.aic.core.system.application.AuditService;
@@ -28,11 +29,13 @@ public class OpportunityScoutService {
         "REMOTIVE", Set.of("remotive.com", "www.remotive.com"),
         "ARBEITNOW", Set.of("arbeitnow.com", "www.arbeitnow.com"),
         "HIMALAYAS", Set.of("himalayas.app", "www.himalayas.app"),
-        "REMOTEOK", Set.of("remoteok.com", "www.remoteok.com")
+        "REMOTEOK", Set.of("remoteok.com", "www.remoteok.com"),
+        "GITHUB_BOUNTIES", Set.of("github.com")
     );
 
     private final JdbcTemplate jdbc;
     private final AgentRuntimeClient runtime;
+    private final AgentOrchestrator orchestrator;
     private final AuditService audit;
     private final NotificationService notifications;
     private final ObjectMapper mapper;
@@ -46,6 +49,7 @@ public class OpportunityScoutService {
     public OpportunityScoutService(
             JdbcTemplate jdbc,
             AgentRuntimeClient runtime,
+            AgentOrchestrator orchestrator,
             AuditService audit,
             NotificationService notifications,
             ObjectMapper mapper,
@@ -57,6 +61,7 @@ public class OpportunityScoutService {
             @Value("${aic.scout.profile-skills:Java,Spring Boot,React,Next.js,TypeScript,Node.js,NestJS,SQL,PostgreSQL,Oracle,Docker,WordPress,WooCommerce,Automation,API Integration,Blockchain,Web3,Solidity}") String skills) {
         this.jdbc = jdbc;
         this.runtime = runtime;
+        this.orchestrator = orchestrator;
         this.audit = audit;
         this.notifications = notifications;
         this.mapper = mapper;
@@ -79,27 +84,32 @@ public class OpportunityScoutService {
             SET status='FAILED', mode='ERROR', error_summary='Run expired after process interruption', completed_at=now()
             WHERE status='RUNNING' AND started_at < now() - interval '20 minutes'
             """);
+        List<String> approvedSources = jdbc.queryForList(
+            "SELECT source_key FROM aic_opportunity_sources WHERE enabled=TRUE AND terms_review_status='APPROVED' ORDER BY source_key",
+            String.class);
+        if (approvedSources.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No approved opportunity source is enabled");
+        }
+        String sourceScope = approvedSources.equals(List.of("GITHUB_BOUNTIES")) ? "CONTRIBUTIONS" : "JOB_FEEDS";
         if (!jdbc.queryForList("""
             SELECT id FROM aic_scout_runs
-            WHERE started_at > now() - (? * interval '1 millisecond')
+            WHERE source_scope=? AND started_at > now() - (? * interval '1 millisecond')
             ORDER BY started_at DESC LIMIT 1
-            """, intervalMs).isEmpty()) {
+            """, sourceScope, intervalMs).isEmpty()) {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                 "Opportunity discovery is limited to one run every six hours to respect source API limits");
         }
         UUID runId = UUID.randomUUID();
         try {
             jdbc.update("""
-                INSERT INTO aic_scout_runs(id, status, triggered_by, mode)
-                VALUES (?, 'RUNNING', ?, 'PENDING')
-                """, runId, safeActor(triggeredBy));
+                INSERT INTO aic_scout_runs(id, status, triggered_by, mode, source_scope)
+                VALUES (?, 'RUNNING', ?, 'PENDING', ?)
+                """, runId, safeActor(triggeredBy), sourceScope);
         } catch (DuplicateKeyException ex) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An opportunity discovery run is already in progress");
         }
 
         try {
-            List<String> approvedSources = jdbc.queryForList("SELECT source_key FROM aic_opportunity_sources WHERE enabled=TRUE AND terms_review_status='APPROVED' ORDER BY source_key", String.class);
-            if (approvedSources.isEmpty()) throw new IllegalStateException("No opportunity source is enabled with approved terms");
             Map<String, Object> response = runtime.discover(Map.of(
                 "profileSkills", profileSkills,
                 "countryCode", countryCode,
@@ -111,10 +121,12 @@ public class OpportunityScoutService {
             int inserted = 0;
             int duplicateInDatabase = 0;
             for (Map<String, Object> candidate : candidates) {
-                if (!isTrustedCandidate(candidate)) continue;
+                String source = String.valueOf(candidate.get("sourceName"));
+                if (!approvedSources.contains(source) || !isTrustedCandidate(candidate)) continue;
                 int saved = saveCandidate(candidate);
                 if (saved == 1) inserted++;
                 else duplicateInDatabase++;
+                if ("GITHUB_BOUNTIES".equals(source)) queueContributionReview(runId, candidate);
             }
 
             Map<String, Object> sourceStats = objectMap(response.get("sources"));
@@ -127,6 +139,7 @@ public class OpportunityScoutService {
             String mode = switch (String.valueOf(response.get("mode")).toLowerCase()) {
                 case "live" -> "LIVE";
                 case "mixed" -> "MIXED";
+                case "evidence" -> "EVIDENCE";
                 default -> "DEMO";
             };
             String status = normalizeRunStatus(response.get("status"), sourceStats);
@@ -242,6 +255,7 @@ public class OpportunityScoutService {
                 && uri.getUserInfo() == null
                 && (uri.getPort() == -1 || uri.getPort() == 443)
                 && uri.getPath() != null && !uri.getPath().isBlank()
+                && (!"GITHUB_BOUNTIES".equals(sourceName) || uri.getRawPath().matches("/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*"))
                 && sourceKey.startsWith(sourceName + ":")
                 && sourceKey.length() <= 255
                 && !title.isBlank() && title.length() <= 300
@@ -249,6 +263,24 @@ public class OpportunityScoutService {
                 && candidate.get("analysis") instanceof Map<?, ?>;
         } catch (IllegalArgumentException ex) {
             return false;
+        }
+    }
+
+    private void queueContributionReview(UUID runId, Map<String, Object> candidate) {
+        String sourceKey = String.valueOf(candidate.get("sourceKey"));
+        Map<String, Object> analysis = objectMap(candidate.get("analysis"));
+        try {
+            orchestrator.submit("VERIFICATION_AGENT", Map.of("evidence", Map.of(
+                "officialTermsReviewed", false,
+                "payoutEvidenceVerified", false,
+                "countryEligible", false,
+                "capitalRequirementChecked", false,
+                "riskScore", intValue(analysis.get("riskScore"), 100),
+                "sourceUrl", candidate.get("sourceUrl")
+            )), "public-contribution-review:" + UUID.nameUUIDFromBytes(sourceKey.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                runId, 20, "SYSTEM");
+        } catch (RuntimeException ex) {
+            log.warn("Scout run {} could not queue verification for {} ({})", runId, sourceKey, ex.getClass().getSimpleName());
         }
     }
 
